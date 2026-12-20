@@ -67,7 +67,7 @@
         }
       ],
       "@maplibre/maplibre-react-native",
-      "./plugins/withFloatingAvatar.ts"
+      "./plugins/withFloatingAvatar.js"
     ],
     "extra": {
       "eas": {
