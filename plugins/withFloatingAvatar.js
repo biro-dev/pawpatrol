@@ -5,6 +5,7 @@ const {
   withDangerousMod,
   withGradleProperties,
   withMainApplication,
+  withProjectBuildGradle,
 } = require('@expo/config-plugins');
 const fs = require('fs');
 const path = require('path');
@@ -247,8 +248,8 @@ const withFloatingAvatarMainApplication = (config) =>
     return modConfig;
   });
 
-const withKotlinVersionFix = (config) =>
-  withGradleProperties(config, (modConfig) => {
+const withKotlinVersionFix = (config) => {
+  let next = withGradleProperties(config, (modConfig) => {
     const key = 'android.kotlinVersion';
     const existing = modConfig.modResults.find(
       (item) => item.type === 'property' && item.key === key,
@@ -260,6 +261,21 @@ const withKotlinVersionFix = (config) =>
     }
     return modConfig;
   });
+
+  next = withProjectBuildGradle(next, (modConfig) => {
+    if (modConfig.modResults.contents) {
+      modConfig.modResults.contents = modConfig.modResults.contents
+        .replace(/(['"])1\.9\.24\1/g, "'1.9.25'")
+        .replace(
+          /classpath\(['"]org\.jetbrains\.kotlin:kotlin-gradle-plugin['"]\)/g,
+          "classpath('org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.25')",
+        );
+    }
+    return modConfig;
+  });
+
+  return next;
+};
 
 const withFloatingAvatar = (config) => {
   let nextConfig = withFloatingAvatarManifest(config);
