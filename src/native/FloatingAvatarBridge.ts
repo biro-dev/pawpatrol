@@ -1,0 +1,315 @@
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import type { NativeModule } from 'react-native';
+import type { FloatingBubbleState, GroupType } from '../types/models';
+
+export const FLOATING_AVATAR_EVENT_NAME = 'PawPingFloatingAvatarEvent';
+export const DEFAULT_SPEECH_DURATION_MS = 5000;
+
+export type FloatingAvatarEventType = 'tap' | 'longPress' | 'dismissed';
+
+export interface FloatingAvatarEvent {
+  event: FloatingAvatarEventType;
+  bubbleType: GroupType;
+}
+
+interface NativeFloatingAvatarModule extends NativeModule {
+  hasOverlayPermission(): Promise<boolean>;
+  requestOverlayPermission(): Promise<void>;
+  isIgnoringBatteryOptimizations?(): Promise<boolean>;
+  requestIgnoreBatteryOptimizations(): Promise<void>;
+  updateBubble(stateJson: string): Promise<void>;
+  showSpeechBubble(
+    bubbleType: string,
+    text: string,
+    durationMs: number,
+  ): Promise<void>;
+  triggerBackgroundVibration(patternMs: number[]): Promise<void>;
+  stopAllBubbles(): Promise<void>;
+}
+
+const lastBubbleStates: Partial<Record<GroupType, FloatingBubbleState>> = {};
+let cachedEmitter: NativeEventEmitter | null = null;
+
+function getNativeModule(): NativeFloatingAvatarModule | null {
+  if (Platform?.OS !== 'android') {
+    return null;
+  }
+  const candidate = (
+    NativeModules as Record<string, NativeFloatingAvatarModule | undefined> | undefined
+  )?.FloatingAvatarModule;
+  return candidate ?? null;
+}
+
+function logUnavailable(action: string, detail?: string): void {
+  const platformLabel = Platform?.OS ?? 'unknown';
+  const suffix = detail ? ` (${detail})` : '';
+  console.log(
+    `[FloatingAvatarBridge] Skipping ${action}${suffix}: native FloatingAvatarModule is unavailable on "${platformLabel}". Build and run an Android dev client ("npx expo run:android") to enable system overlays.`,
+  );
+}
+
+function normalizeBubbleType(bubbleType: GroupType): GroupType {
+  return bubbleType === 'circle' ? 'circle' : 'partner';
+}
+
+function normalizeBubbleState(state: FloatingBubbleState): FloatingBubbleState {
+  const bubbleType = normalizeBubbleType(state.bubbleType);
+  return {
+    bubbleType,
+    visible: Boolean(state.visible),
+    animal: state.animal,
+    accentColor:
+      state.accentColor || (bubbleType === 'circle' ? '#D0F4DE' : '#FFE4EC'),
+    label: state.label ?? '',
+    memberCount:
+      typeof state.memberCount === 'number' && Number.isFinite(state.memberCount)
+        ? Math.max(0, Math.round(state.memberCount))
+        : undefined,
+    batteryLevel:
+      typeof state.batteryLevel === 'number' && Number.isFinite(state.batteryLevel)
+        ? Math.min(100, Math.max(0, Math.round(state.batteryLevel)))
+        : null,
+    isCharging: Boolean(state.isCharging),
+    moodEmoji: state.moodEmoji ?? null,
+    reaction: state.reaction ?? 'idle',
+    speechText: state.speechText?.trim() ? state.speechText.trim() : null,
+    speechDurationMs:
+      typeof state.speechDurationMs === 'number' &&
+      Number.isFinite(state.speechDurationMs) &&
+      state.speechDurationMs > 0
+        ? Math.round(state.speechDurationMs)
+        : DEFAULT_SPEECH_DURATION_MS,
+  };
+}
+
+/**
+ * True only when running inside an Android build that includes `FloatingAvatarModule`.
+ */
+export function isNativeOverlayAvailable(): boolean {
+  return getNativeModule() !== null;
+}
+
+/**
+ * Checks whether `SYSTEM_ALERT_WINDOW` ("Display over other apps") is currently granted.
+ */
+export async function hasOverlayPermission(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable('hasOverlayPermission');
+    return false;
+  }
+  return nativeModule.hasOverlayPermission();
+}
+
+/**
+ * Opens Android's "Display over other apps" settings screen for PawPing.
+ */
+export async function requestOverlayPermission(): Promise<void> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable('requestOverlayPermission');
+    return;
+  }
+  await nativeModule.requestOverlayPermission();
+}
+
+/**
+ * Checks whether PawPing is currently exempt from Android Doze / battery optimizations.
+ */
+export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.isIgnoringBatteryOptimizations !== 'function') {
+    logUnavailable('isIgnoringBatteryOptimizations');
+    return false;
+  }
+  return nativeModule.isIgnoringBatteryOptimizations();
+}
+
+/**
+ * Requests exemption from battery optimizations so floating bubbles stay responsive in background.
+ */
+export async function requestIgnoreBatteryOptimizations(): Promise<void> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable('requestIgnoreBatteryOptimizations');
+    return;
+  }
+  await nativeModule.requestIgnoreBatteryOptimizations();
+}
+
+/**
+ * Starts, updates, or hides either the `partner` or `circle` floating avatar bubble.
+ */
+export async function updateBubble(state: FloatingBubbleState): Promise<void> {
+  const normalized = normalizeBubbleState(state);
+  lastBubbleStates[normalized.bubbleType] = normalized;
+
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable(
+      'updateBubble',
+      `${normalized.bubbleType}, visible=${normalized.visible}, animal=${normalized.animal}`,
+    );
+    return;
+  }
+  await nativeModule.updateBubble(JSON.stringify(normalized));
+}
+
+/**
+ * Convenience helper to hide a single bubble (`partner` or `circle`) without stopping the other.
+ */
+export async function hideBubble(bubbleType: GroupType): Promise<void> {
+  const normalizedType = normalizeBubbleType(bubbleType);
+  const previous = lastBubbleStates[normalizedType];
+  const hiddenState: FloatingBubbleState = previous
+    ? { ...previous, visible: false, speechText: null }
+    : {
+        bubbleType: normalizedType,
+        visible: false,
+        animal: normalizedType === 'circle' ? 'shiba' : 'bunny',
+        accentColor: normalizedType === 'circle' ? '#D0F4DE' : '#FFE4EC',
+        label: normalizedType === 'circle' ? 'Friend Circle' : 'Partner',
+        batteryLevel: null,
+        isCharging: false,
+        moodEmoji: null,
+        reaction: 'idle',
+        speechText: null,
+      };
+  await updateBubble(hiddenState);
+}
+
+/**
+ * Displays an attached rounded speech bubble above/beside an active floating avatar.
+ * Used for incoming tap/buzz messages, status updates, and ~1 km proximity alerts.
+ */
+export async function showSpeechBubble(
+  bubbleType: GroupType,
+  text: string,
+  durationMs: number = DEFAULT_SPEECH_DURATION_MS,
+): Promise<void> {
+  const normalizedType = normalizeBubbleType(bubbleType);
+  const cleanText = text?.trim() ?? '';
+  if (!cleanText) {
+    return;
+  }
+  const safeDuration =
+    Number.isFinite(durationMs) && durationMs > 0
+      ? Math.round(durationMs)
+      : DEFAULT_SPEECH_DURATION_MS;
+
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable(
+      'showSpeechBubble',
+      `${normalizedType}: "${cleanText}" (${safeDuration}ms)`,
+    );
+    return;
+  }
+  await nativeModule.showSpeechBubble(normalizedType, cleanText, safeDuration);
+}
+
+/**
+ * Triggers a custom Android waveform vibration (`[delay, vibrate, pause, ...]`)
+ * even when the main Activity is closed or backgrounded.
+ */
+export async function triggerBackgroundVibration(
+  patternMs: number[],
+): Promise<void> {
+  if (!Array.isArray(patternMs) || patternMs.length === 0) {
+    return;
+  }
+  const sanitized = patternMs.map((value) =>
+    Number.isFinite(value) && value > 0 ? Math.min(5000, Math.round(value)) : 0,
+  );
+
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable('triggerBackgroundVibration', `[${sanitized.join(', ')}]`);
+    return;
+  }
+  await nativeModule.triggerBackgroundVibration(sanitized);
+}
+
+/**
+ * Hides both `partner` and `circle` bubbles and stops `FloatingAvatarService`.
+ */
+export async function stopAllBubbles(): Promise<void> {
+  delete lastBubbleStates.partner;
+  delete lastBubbleStates.circle;
+
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable('stopAllBubbles');
+    return;
+  }
+  await nativeModule.stopAllBubbles();
+}
+
+/**
+ * Subscribes to native floating bubble gesture events (`tap`, `longPress`, `dismissed`).
+ * Returns an unsubscribe callback (safe no-op outside Android dev builds).
+ */
+export function addFloatingAvatarListener(
+  listener: (event: FloatingAvatarEvent) => void,
+): () => void {
+  const nativeModule = getNativeModule();
+  if (!nativeModule) {
+    logUnavailable('addFloatingAvatarListener');
+    return () => {};
+  }
+
+  if (!cachedEmitter) {
+    cachedEmitter = new NativeEventEmitter(nativeModule);
+  }
+
+  const subscription = cachedEmitter.addListener(
+    FLOATING_AVATAR_EVENT_NAME,
+    (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') {
+        return;
+      }
+      const record = raw as Record<string, unknown>;
+      const event = record.event;
+      if (event !== 'tap' && event !== 'longPress' && event !== 'dismissed') {
+        return;
+      }
+      const bubbleType: GroupType =
+        record.bubbleType === 'circle' ? 'circle' : 'partner';
+      listener({ event, bubbleType });
+    },
+  );
+
+  return () => {
+    subscription.remove();
+  };
+}
+
+/**
+ * Convenience listener invoked when the user drags a floating bubble onto the `×` dismiss target.
+ */
+export function addBubbleDismissListener(
+  onDismissed: (bubbleType: GroupType) => void,
+): () => void {
+  return addFloatingAvatarListener((payload) => {
+    if (payload.event === 'dismissed') {
+      onDismissed(payload.bubbleType);
+    }
+  });
+}
+
+export const FloatingAvatarBridge = {
+  isNativeOverlayAvailable,
+  hasOverlayPermission,
+  requestOverlayPermission,
+  isIgnoringBatteryOptimizations,
+  requestIgnoreBatteryOptimizations,
+  updateBubble,
+  hideBubble,
+  showSpeechBubble,
+  triggerBackgroundVibration,
+  stopAllBubbles,
+  addFloatingAvatarListener,
+  addBubbleDismissListener,
+};
+
+export default FloatingAvatarBridge;

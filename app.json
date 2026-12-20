@@ -1,0 +1,61 @@
+{
+  "expo": {
+    "name": "PawPing",
+    "slug": "partner-map",
+    "version": "1.0.0",
+    "scheme": "partnermap",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "platforms": ["android"],
+    "android": {
+      "package": "com.pawping.partnermap",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFF8F2"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "FOREGROUND_SERVICE_SPECIAL_USE",
+        "SYSTEM_ALERT_WINDOW",
+        "VIBRATE",
+        "POST_NOTIFICATIONS",
+        "RECEIVE_BOOT_COMPLETED",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "data": [
+            {
+              "scheme": "partnermap",
+              "host": "dashboard"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow PawPing to share your live location with your partner and friend circle, even in the background.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#FF9EBB"
+        }
+      ],
+      "@maplibre/maplibre-react-native",
+      "./plugins/withFloatingAvatar.ts"
+    ]
+  }
+}

@@ -1,0 +1,299 @@
+package com.pawping.overlay
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.UiThreadUtil
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import org.json.JSONException
+
+/**
+ * React Native bridge for PawPing's Android floating animal avatar overlays.
+ *
+ * Exposes overlay permission helpers, battery-optimization exemption prompt,
+ * independent `partner` & `circle` bubble lifecycle updates, attached speech bubbles,
+ * background waveform vibrations, and overlay gesture events (`tap`, `longPress`, `dismissed`).
+ */
+class FloatingAvatarModule(
+    reactContext: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactContext) {
+
+    companion object {
+        const val NAME = "FloatingAvatarModule"
+        const val EVENT_OVERLAY = "PawPingFloatingAvatarEvent"
+        private const val TAG = "PawPingOverlayModule"
+    }
+
+    private val sink: (String, String) -> Unit = { eventType, bubbleType ->
+        emitOverlayEvent(eventType, bubbleType)
+    }
+
+    override fun getName(): String = NAME
+
+    override fun initialize() {
+        super.initialize()
+        FloatingAvatarService.eventSink = sink
+    }
+
+    override fun invalidate() {
+        if (FloatingAvatarService.eventSink === sink) {
+            FloatingAvatarService.eventSink = null
+        }
+        super.invalidate()
+    }
+
+    @ReactMethod
+    fun hasOverlayPermission(promise: Promise) {
+        try {
+            val granted =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                    Settings.canDrawOverlays(reactApplicationContext)
+            promise.resolve(granted)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed checking overlay permission", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun requestOverlayPermission(promise: Promise) {
+        try {
+            val context = reactApplicationContext
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
+                promise.resolve(null)
+                return
+            }
+            val pkgUri = Uri.parse("package:${context.packageName}")
+            val primary = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)
+            val fallback = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+            val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+
+            if (!launchSettingsIntent(primary) && !launchSettingsIntent(fallback)) {
+                launchSettingsIntent(appDetails)
+            }
+            promise.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to launch overlay permission settings", e)
+            promise.reject("E_OVERLAY_SETTINGS", "Unable to open overlay permission settings", e)
+        }
+    }
+
+    @ReactMethod
+    fun isIgnoringBatteryOptimizations(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                promise.resolve(true)
+                return
+            }
+            val pm = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val ignoring = pm?.isIgnoringBatteryOptimizations(reactApplicationContext.packageName) ?: false
+            promise.resolve(ignoring)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed checking battery optimization status", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun requestIgnoreBatteryOptimizations(promise: Promise) {
+        try {
+            val context = reactApplicationContext
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                promise.resolve(null)
+                return
+            }
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isIgnoringBatteryOptimizations(context.packageName) == true) {
+                promise.resolve(null)
+                return
+            }
+            val pkgUri = Uri.parse("package:${context.packageName}")
+            val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
+            val listFallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+            if (!launchSettingsIntent(direct)) {
+                launchSettingsIntent(listFallback)
+            }
+            promise.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to request battery optimization exemption", e)
+            promise.reject("E_BATTERY_OPT", "Unable to open battery optimization prompt", e)
+        }
+    }
+
+    @ReactMethod
+    fun updateBubble(stateJson: String, promise: Promise) {
+        val state = try {
+            BubbleState.fromJson(stateJson)
+        } catch (e: JSONException) {
+            promise.reject("E_INVALID_BUBBLE_JSON", "Invalid FloatingBubbleState JSON: ${e.message}", e)
+            return
+        }
+
+        val context = reactApplicationContext
+        val intent = Intent(context, FloatingAvatarService::class.java).apply {
+            action = FloatingAvatarService.ACTION_UPDATE
+            putExtra(FloatingAvatarService.EXTRA_STATE_JSON, stateJson)
+        }
+
+        UiThreadUtil.runOnUiThread {
+            try {
+                val running = FloatingAvatarService.instance
+                if (running != null) {
+                    running.dispatch(intent)
+                    promise.resolve(null)
+                    return@runOnUiThread
+                }
+
+                // Always persist latest desired state even if we don't need to start the service yet.
+                FloatingAvatarService.persistState(context, state)
+
+                if (!state.visible) {
+                    promise.resolve(null)
+                    return@runOnUiThread
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                    Log.i(TAG, "Skipping overlay start for '${state.bubbleType}': SYSTEM_ALERT_WINDOW not granted")
+                    promise.resolve(null)
+                    return@runOnUiThread
+                }
+
+                ContextCompat.startForegroundService(context, intent)
+                promise.resolve(null)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to update '${state.bubbleType}' floating bubble", e)
+                promise.resolve(null)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun showSpeechBubble(bubbleType: String, text: String, durationMs: Double, promise: Promise) {
+        val normalizedType = BubbleState.normalizeType(bubbleType)
+        val trimmed = text.trim()
+        val resolvedDuration = durationMs.toLong().takeIf { it > 0L } ?: BubbleState.DEFAULT_SPEECH_MS
+
+        if (trimmed.isEmpty()) {
+            promise.resolve(null)
+            return
+        }
+
+        val context = reactApplicationContext
+        val intent = Intent(context, FloatingAvatarService::class.java).apply {
+            action = FloatingAvatarService.ACTION_SPEECH
+            putExtra(FloatingAvatarService.EXTRA_BUBBLE_TYPE, normalizedType)
+            putExtra(FloatingAvatarService.EXTRA_TEXT, trimmed)
+            putExtra(FloatingAvatarService.EXTRA_DURATION_MS, resolvedDuration)
+        }
+
+        UiThreadUtil.runOnUiThread {
+            try {
+                val running = FloatingAvatarService.instance
+                if (running != null) {
+                    running.dispatch(intent)
+                } else {
+                    Log.d(TAG, "FloatingAvatarService not active; skipping speech bubble for '$normalizedType'")
+                }
+                promise.resolve(null)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed showing speech bubble on '$normalizedType'", e)
+                promise.resolve(null)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun triggerBackgroundVibration(patternMs: ReadableArray, promise: Promise) {
+        try {
+            val pattern = LongArray(patternMs.size()) { index ->
+                if (patternMs.isNull(index)) {
+                    0L
+                } else {
+                    patternMs.getDouble(index).toLong().coerceIn(0L, 5000L)
+                }
+            }
+            FloatingAvatarService.vibratePattern(reactApplicationContext, pattern)
+            promise.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Background vibration failed", e)
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun stopAllBubbles(promise: Promise) {
+        val context = reactApplicationContext
+        FloatingAvatarService.persistAllHidden(context)
+        val stopIntent = Intent(context, FloatingAvatarService::class.java).apply {
+            action = FloatingAvatarService.ACTION_STOP
+        }
+
+        UiThreadUtil.runOnUiThread {
+            try {
+                val running = FloatingAvatarService.instance
+                if (running != null) {
+                    running.dispatch(stopIntent)
+                } else {
+                    context.stopService(Intent(context, FloatingAvatarService::class.java))
+                }
+                promise.resolve(null)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed stopping floating bubbles", e)
+                promise.resolve(null)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun addListener(eventName: String) {
+        // Required for React Native NativeEventEmitter compatibility.
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+        // Required for React Native NativeEventEmitter compatibility.
+    }
+
+    private fun launchSettingsIntent(intent: Intent): Boolean {
+        return try {
+            val activity = currentActivity
+            if (activity != null) {
+                activity.startActivity(intent)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactApplicationContext.startActivity(intent)
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun emitOverlayEvent(eventType: String, bubbleType: String) {
+        val context = reactApplicationContext
+        if (!context.hasActiveReactInstance()) return
+        try {
+            val payload = Arguments.createMap().apply {
+                putString("event", eventType)
+                putString("bubbleType", bubbleType)
+            }
+            context
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit(EVENT_OVERLAY, payload)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed emitting overlay event '$eventType' for '$bubbleType'", e)
+        }
+    }
+}

@@ -1,0 +1,39 @@
+{
+  "cli": {
+    "version": ">= 14.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qmfbdrjiplgxpjnxanee.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_w3A0JJzljUuZwziD_BNX-w_8H6-OOJi",
+        "EXPO_PUBLIC_MAPLIBRE_STYLE_URL": "https://tiles.openfreemap.org/styles/positron"
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qmfbdrjiplgxpjnxanee.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_w3A0JJzljUuZwziD_BNX-w_8H6-OOJi",
+        "EXPO_PUBLIC_MAPLIBRE_STYLE_URL": "https://tiles.openfreemap.org/styles/positron"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qmfbdrjiplgxpjnxanee.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_w3A0JJzljUuZwziD_BNX-w_8H6-OOJi",
+        "EXPO_PUBLIC_MAPLIBRE_STYLE_URL": "https://tiles.openfreemap.org/styles/positron"
+      }
+    }
+  }
+}

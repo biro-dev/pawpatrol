@@ -1,0 +1,1087 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import * as ExpoLinking from 'expo-linking';
+import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import {
+  NavigationContainer,
+  useNavigationContainerRef,
+} from '@react-navigation/native';
+import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+
+import type {
+  ActivityFeedItem,
+  AvatarConfig,
+  AvatarReaction,
+  BuzzPattern,
+  ConnectionStatus,
+  DistanceUnit,
+  Group,
+  GroupMember,
+  GroupType,
+  InviteCode,
+  LocationSnapshot,
+  SavedPlace,
+  SpeechBubbleMessage,
+  UserProfile,
+  UserStatus,
+} from './src/types/models';
+import { ANIMALS } from './src/constants/animals';
+import type { QuickStatusPreset } from './src/constants/presets';
+import { cozyColors } from './src/theme/cozyTheme';
+import {
+  buildGoogleMapsDirectionsUrl,
+  estimateRoughEta,
+  evaluateProximity1Km,
+  haversineDistanceMeters,
+} from './src/utils/geo';
+import {
+  classifyMovement,
+  formatSpeed,
+  isLocationStale,
+} from './src/utils/movement';
+import {
+  createBuzzSpeechBubble,
+  createPlaceSpeechBubble,
+  createProximitySpeechBubble,
+  isSpeechBubbleActive,
+} from './src/utils/speechBubbles';
+import {
+  getMyProfile,
+  initAuth,
+  isOnboarded,
+  setOnboarded,
+  signInAnonymously,
+  updateMyProfile,
+} from './src/services/authService';
+import {
+  clearStatus,
+  createGroupWithInvite,
+  createInviteCode,
+  fetchGroupMembers,
+  fetchStatuses,
+  getCircleGroup,
+  getPartnerGroup,
+  leaveGroup,
+  redeemInviteCode,
+  setStatus,
+  subscribeToGroupMembers,
+  subscribeToStatuses,
+} from './src/services/groupService';
+import {
+  setTrackingTargets,
+  startBackgroundTracking,
+  startForegroundTracking,
+  subscribeToGroupLocations,
+  subscribeToMyLocation,
+} from './src/services/locationService';
+import {
+  getBatterySnapshot,
+  startBatteryMonitoring,
+} from './src/services/batteryService';
+import {
+  addBuzzNotificationListeners,
+  configureNotifications,
+  registerForPushNotifications,
+  sendBuzz,
+  subscribeToIncomingBuzzes,
+} from './src/services/notificationService';
+import {
+  createPlace,
+  deletePlace,
+  fetchPlaces,
+  startPlaceAlerts,
+  subscribeToPlaceEvents,
+  subscribeToPlaces,
+  syncGeofences,
+  updatePlace,
+} from './src/services/placesService';
+import {
+  getConnectionStatus,
+  initOfflineQueue,
+  subscribeConnection,
+} from './src/services/offlineQueueService';
+import {
+  addBubbleDismissListener,
+  FloatingAvatarBridge,
+} from './src/native/FloatingAvatarBridge';
+
+import {
+  OnboardingPermissionsState,
+  OnboardingResult,
+  OnboardingScreen,
+} from './src/screens/OnboardingScreen';
+import { PairingScreen } from './src/screens/PairingScreen';
+import {
+  DashboardPerson,
+  DashboardScreen,
+} from './src/screens/DashboardScreen';
+import { MapScreen } from './src/screens/MapScreen';
+import { NewPlacePayload, PlacesScreen } from './src/screens/PlacesScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
+
+type MainTabParamList = {
+  Dashboard: { tab?: 'partner' | 'friends' } | undefined;
+  Map: { focusUserId?: string } | undefined;
+  Places: undefined;
+  Settings: undefined;
+};
+
+type RootStackParamList = {
+  MainTabs: undefined;
+  Pairing: { initialTab?: 'partner' | 'friends' } | undefined;
+};
+
+const Tab = createBottomTabNavigator<MainTabParamList>();
+const Stack = createNativeStackNavigator<RootStackParamList>();
+
+function deriveReaction(
+  loc: LocationSnapshot | null | undefined,
+  activeSpeech: SpeechBubbleMessage | null | undefined,
+): AvatarReaction {
+  if (activeSpeech?.reason === 'buzz') {
+    return activeSpeech.text.includes('SOS') || activeSpeech.emoji === '🚨'
+      ? 'sos'
+      : 'buzzed';
+  }
+  if (!loc) return 'idle';
+  if (loc.isCharging) return 'charging';
+  if (loc.batteryLevel <= 15) return 'low_battery';
+  if (loc.movementState === 'driving') return 'driving';
+  if (loc.movementState === 'walking') return 'walking';
+  return 'sleepy';
+}
+
+export default function App() {
+  const navRef = useNavigationContainerRef<RootStackParamList>();
+
+  const [booting, setBooting] = useState(true);
+  const [onboarded, setOnboardedState] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [permissions, setPermissions] = useState<OnboardingPermissionsState>({
+    locationGranted: false,
+    notificationsGranted: false,
+    overlayGranted: false,
+  });
+
+  const [connection, setConnection] = useState<ConnectionStatus>(
+    getConnectionStatus(),
+  );
+  const [partnerGroup, setPartnerGroup] = useState<Group | null>(null);
+  const [circleGroup, setCircleGroup] = useState<Group | null>(null);
+  const [partnerMembers, setPartnerMembers] = useState<GroupMember[]>([]);
+  const [circleMembers, setCircleMembers] = useState<GroupMember[]>([]);
+  const [activeInviteCode, setActiveInviteCode] = useState<InviteCode | null>(
+    null,
+  );
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+
+  const [myLocation, setMyLocation] = useState<LocationSnapshot | null>(null);
+  const [partnerLocations, setPartnerLocations] = useState<LocationSnapshot[]>(
+    [],
+  );
+  const [circleLocations, setCircleLocations] = useState<LocationSnapshot[]>(
+    [],
+  );
+  const [partnerStatuses, setPartnerStatuses] = useState<UserStatus[]>([]);
+  const [circleStatuses, setCircleStatuses] = useState<UserStatus[]>([]);
+  const [places, setPlaces] = useState<SavedPlace[]>([]);
+  const [activityFeed, setActivityFeed] = useState<ActivityFeedItem[]>([]);
+  const [speechByUserId, setSpeechByUserId] = useState<
+    Record<string, SpeechBubbleMessage>
+  >({});
+  const [lastNormalBuzzAtMs, setLastNormalBuzzAtMs] = useState<number | null>(
+    null,
+  );
+  const [dashboardTab, setDashboardTab] = useState<'partner' | 'friends'>(
+    'partner',
+  );
+  const [mapFocusUserId, setMapFocusUserId] = useState<string | null>(null);
+
+  const proximityStateRef = useRef<
+    Record<string, { within1Km: boolean; lastAlertAtMs: number | null }>
+  >({});
+
+  const refreshGroups = useCallback(async () => {
+    const [pg, cg] = await Promise.all([getPartnerGroup(), getCircleGroup()]);
+    setPartnerGroup(pg);
+    setCircleGroup(cg);
+    const [pm, cm] = await Promise.all([
+      pg ? fetchGroupMembers(pg.id) : Promise.resolve([]),
+      cg ? fetchGroupMembers(cg.id) : Promise.resolve([]),
+    ]);
+    setPartnerMembers(pm);
+    setCircleMembers(cm);
+  }, []);
+
+  const refreshPermissions = useCallback(async () => {
+    try {
+      const [loc, notif, overlay] = await Promise.all([
+        Location.getForegroundPermissionsAsync(),
+        Notifications.getPermissionsAsync(),
+        FloatingAvatarBridge.hasOverlayPermission(),
+      ]);
+      setPermissions({
+        locationGranted: loc.status === 'granted',
+        notificationsGranted: notif.status === 'granted',
+        overlayGranted: overlay,
+      });
+    } catch {
+      // Non-fatal in non-native environments
+    }
+  }, []);
+
+  // Bootstrap auth, offline queue, notifications, and deep links
+  useEffect(() => {
+    let mounted = true;
+    const unsubConn = subscribeConnection((status) => {
+      if (mounted) setConnection(status);
+    });
+
+    (async () => {
+      await initOfflineQueue();
+      await configureNotifications();
+      await initAuth();
+      const [doneOnboarding, existingProfile] = await Promise.all([
+        isOnboarded(),
+        getMyProfile(),
+      ]);
+      await refreshPermissions();
+      if (mounted) {
+        setProfile(existingProfile);
+        setOnboardedState(Boolean(doneOnboarding && existingProfile));
+      }
+      if (existingProfile) {
+        await refreshGroups();
+        void registerForPushNotifications();
+      }
+      if (mounted) setBooting(false);
+    })();
+
+    return () => {
+      mounted = false;
+      unsubConn();
+    };
+  }, [refreshGroups, refreshPermissions]);
+
+  // Handle partnermap://dashboard?tab=partner|friends deep links from floating bubbles
+  useEffect(() => {
+    const handleUrl = (url: string | null) => {
+      if (!url) return;
+      const parsed = ExpoLinking.parse(url);
+      if (parsed.hostname === 'dashboard' || parsed.path === 'dashboard') {
+        const tabParam = parsed.queryParams?.tab;
+        const nextTab = tabParam === 'friends' ? 'friends' : 'partner';
+        setDashboardTab(nextTab);
+        if (navRef.isReady()) {
+          navRef.navigate('MainTabs');
+        }
+      }
+    };
+
+    void ExpoLinking.getInitialURL().then(handleUrl);
+    const sub = ExpoLinking.addEventListener('url', ({ url }) =>
+      handleUrl(url),
+    );
+    return () => sub.remove();
+  }, [navRef]);
+
+  // Listen for native bubble dismiss (dragged to X)
+  useEffect(() => {
+    return addBubbleDismissListener((bubbleType) => {
+      if (!profile) return;
+      const patch =
+        bubbleType === 'partner'
+          ? { floatingPartnerEnabled: false }
+          : { floatingFriendsEnabled: false };
+      void updateMyProfile(patch).then(setProfile);
+    });
+  }, [profile]);
+
+  // Start location + battery tracking once onboarded
+  useEffect(() => {
+    if (!onboarded || !profile) return;
+    const targets: Array<{ groupId: string; type: GroupType }> = [];
+    if (partnerGroup && profile.shareWithPartner) {
+      targets.push({ groupId: partnerGroup.id, type: 'partner' });
+    }
+    if (circleGroup && profile.shareWithFriends) {
+      targets.push({ groupId: circleGroup.id, type: 'circle' });
+    }
+    void setTrackingTargets(targets);
+
+    let stopBattery: (() => void) | null = null;
+    void startBatteryMonitoring().then((stop) => {
+      stopBattery = stop;
+    });
+    const unsubMyLoc = subscribeToMyLocation((sample) => {
+      void getBatterySnapshot().then((bat) => {
+        setMyLocation({
+          groupId: partnerGroup?.id ?? circleGroup?.id ?? 'self',
+          userId: profile.id,
+          lat: sample.lat,
+          lng: sample.lng,
+          accuracy: sample.accuracy,
+          speedMps: sample.speedMps,
+          movementState: classifyMovement(sample.speedMps),
+          batteryLevel: bat.level,
+          isCharging: bat.isCharging,
+          updatedAt: new Date(sample.timestamp).toISOString(),
+        });
+      });
+    });
+    let stopFg: (() => void) | null = null;
+    void startForegroundTracking().then((stop) => {
+      stopFg = stop;
+    });
+    void startBackgroundTracking();
+
+    return () => {
+      stopBattery?.();
+      unsubMyLoc();
+      stopFg?.();
+    };
+  }, [
+    onboarded,
+    profile,
+    partnerGroup,
+    circleGroup,
+  ]);
+
+  // Subscribe to partner & circle realtime streams
+  useEffect(() => {
+    if (!profile) return;
+    const unsubs: Array<() => void> = [];
+    const groupIds: string[] = [];
+
+    if (partnerGroup) {
+      groupIds.push(partnerGroup.id);
+      unsubs.push(
+        subscribeToGroupMembers(partnerGroup.id, setPartnerMembers),
+        subscribeToGroupLocations(partnerGroup.id, setPartnerLocations),
+        subscribeToStatuses(partnerGroup.id, setPartnerStatuses),
+      );
+      void fetchStatuses(partnerGroup.id).then(setPartnerStatuses);
+    } else {
+      setPartnerLocations([]);
+      setPartnerStatuses([]);
+    }
+
+    if (circleGroup) {
+      groupIds.push(circleGroup.id);
+      unsubs.push(
+        subscribeToGroupMembers(circleGroup.id, setCircleMembers),
+        subscribeToGroupLocations(circleGroup.id, setCircleLocations),
+        subscribeToStatuses(circleGroup.id, setCircleStatuses),
+      );
+      void fetchStatuses(circleGroup.id).then(setCircleStatuses);
+    } else {
+      setCircleLocations([]);
+      setCircleStatuses([]);
+    }
+
+    if (groupIds.length > 0) {
+      // Places & geofencing
+      Promise.all(groupIds.map((gid) => fetchPlaces(gid))).then((all) => {
+        setPlaces(all.flat());
+      });
+      void syncGeofences(groupIds);
+      unsubs.push(startPlaceAlerts(groupIds, profile.id));
+
+      for (const gid of groupIds) {
+        unsubs.push(
+          subscribeToPlaces(gid, (groupPlaces) => {
+            setPlaces((prev) => [
+              ...prev.filter((p) => p.groupId !== gid),
+              ...groupPlaces,
+            ]);
+          }),
+          subscribeToPlaceEvents(gid, (ev) => {
+            const member = [...partnerMembers, ...circleMembers].find(
+              (m) => m.userId === ev.userId,
+            );
+            const place = places.find((p) => p.id === ev.placeId);
+            const actorName = member?.profile?.displayName ?? 'Someone';
+            const placeName = place?.name ?? 'a saved place';
+            const groupType: GroupType =
+              gid === partnerGroup?.id ? 'partner' : 'circle';
+            const bubble = createPlaceSpeechBubble(
+              actorName,
+              placeName,
+              ev.eventType,
+            );
+            setSpeechByUserId((prev) => ({ ...prev, [ev.userId]: bubble }));
+            void FloatingAvatarBridge.showSpeechBubble(
+              groupType,
+              bubble.text,
+              5000,
+            );
+            setActivityFeed((prev) => [
+              {
+                id: ev.id,
+                groupId: gid,
+                groupType,
+                kind: ev.eventType === 'enter' ? 'place_enter' : 'place_exit',
+                actorName,
+                actorAnimal:
+                  groupType === 'partner'
+                    ? (member?.profile?.partnerAvatar.animal ?? 'bunny')
+                    : (member?.profile?.friendAvatar.animal ?? 'shiba'),
+                summary: bubble.text,
+                emoji: ev.eventType === 'enter' ? '📍' : '👋',
+                createdAt: ev.createdAt,
+              },
+              ...prev.slice(0, 29),
+            ]);
+          }),
+        );
+      }
+
+      // Incoming buzzes (realtime + push notification listeners)
+      unsubs.push(
+        subscribeToIncomingBuzzes(groupIds, profile.id, (buzz) => {
+          const groupType: GroupType =
+            buzz.groupId === partnerGroup?.id ? 'partner' : 'circle';
+          const sender = [...partnerMembers, ...circleMembers].find(
+            (m) => m.userId === buzz.fromUserId,
+          );
+          const senderName = sender?.profile?.displayName ?? 'Partner';
+          const bubble = createBuzzSpeechBubble(
+            senderName,
+            buzz.pattern,
+            buzz.message,
+          );
+          setSpeechByUserId((prev) => ({
+            ...prev,
+            [buzz.fromUserId]: bubble,
+          }));
+          void FloatingAvatarBridge.showSpeechBubble(
+            groupType,
+            bubble.text,
+            5000,
+          );
+          setActivityFeed((prev) => [
+            {
+              id: buzz.id,
+              groupId: buzz.groupId,
+              groupType,
+              kind: 'buzz',
+              actorName: senderName,
+              actorAnimal:
+                groupType === 'partner'
+                  ? (sender?.profile?.partnerAvatar.animal ?? 'bunny')
+                  : (sender?.profile?.friendAvatar.animal ?? 'shiba'),
+              summary: bubble.text,
+              emoji: bubble.emoji ?? '🐾',
+              createdAt: buzz.createdAt,
+            },
+            ...prev.slice(0, 29),
+          ]);
+        }),
+        addBuzzNotificationListeners((payload) => {
+          const bubble = createBuzzSpeechBubble(
+            payload.fromName,
+            payload.pattern,
+            payload.message,
+          );
+          setSpeechByUserId((prev) => ({
+            ...prev,
+            [payload.fromUserId]: bubble,
+          }));
+          void FloatingAvatarBridge.showSpeechBubble(
+            payload.groupType,
+            payload.speechText,
+            5000,
+          );
+        }),
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [profile, partnerGroup, circleGroup]);
+
+  // Build Partner & Friend DashboardPerson view models + ~1 km proximity speech bubble alerts
+  const buildPerson = useCallback(
+    (
+      member: GroupMember,
+      groupType: GroupType,
+      locs: LocationSnapshot[],
+      statuses: UserStatus[],
+    ): DashboardPerson => {
+      const loc = locs.find((l) => l.userId === member.userId) ?? null;
+      const status = statuses.find((s) => s.userId === member.userId) ?? null;
+      const rawSpeech = speechByUserId[member.userId] ?? null;
+      const activeSpeech = isSpeechBubbleActive(rawSpeech) ? rawSpeech : null;
+
+      let distanceMeters: number | null = null;
+      if (myLocation && loc) {
+        distanceMeters = haversineDistanceMeters(
+          { lat: myLocation.lat, lng: myLocation.lng },
+          { lat: loc.lat, lng: loc.lng },
+        );
+      }
+
+      const unit: DistanceUnit = profile?.distanceUnit ?? 'km';
+      const avatarCfg =
+        groupType === 'partner'
+          ? member.profile?.partnerAvatar
+          : member.profile?.friendAvatar;
+
+      return {
+        userId: member.userId,
+        displayName: member.profile?.displayName ?? 'Friend',
+        animal: avatarCfg?.animal ?? (groupType === 'partner' ? 'bunny' : 'shiba'),
+        color: avatarCfg?.color,
+        location: loc,
+        status,
+        reaction: deriveReaction(loc, activeSpeech),
+        speechBubble: activeSpeech,
+        distanceMeters,
+        etaText:
+          distanceMeters != null && loc
+            ? estimateRoughEta(distanceMeters, loc.movementState)
+            : null,
+        speedText: loc ? formatSpeed(loc.speedMps, unit) : null,
+        isStale: loc ? isLocationStale(loc.updatedAt) : false,
+      };
+    },
+    [myLocation, profile?.distanceUnit, speechByUserId],
+  );
+
+  const partnerPerson = useMemo<DashboardPerson | null>(() => {
+    if (!profile) return null;
+    const other = partnerMembers.find((m) => m.userId !== profile.id);
+    if (!other) return null;
+    return buildPerson(other, 'partner', partnerLocations, partnerStatuses);
+  }, [profile, partnerMembers, partnerLocations, partnerStatuses, buildPerson]);
+
+  const friendPeople = useMemo<DashboardPerson[]>(() => {
+    if (!profile) return [];
+    return circleMembers
+      .filter((m) => m.userId !== profile.id)
+      .map((m) => buildPerson(m, 'circle', circleLocations, circleStatuses));
+  }, [profile, circleMembers, circleLocations, circleStatuses, buildPerson]);
+
+  // Evaluate ~1 km proximity speech bubbles for both Partner and Friend Circle
+  useEffect(() => {
+    if (!profile) return;
+    const unit = profile.distanceUnit;
+    const checkPerson = (person: DashboardPerson, groupType: GroupType) => {
+      if (person.distanceMeters == null) return;
+      const prev = proximityStateRef.current[person.userId] ?? {
+        within1Km: false,
+        lastAlertAtMs: null,
+      };
+      const now = Date.now();
+      const result = evaluateProximity1Km(
+        prev.within1Km,
+        person.distanceMeters,
+        prev.lastAlertAtMs,
+        now,
+      );
+      proximityStateRef.current[person.userId] = {
+        within1Km: result.within1Km,
+        lastAlertAtMs: result.shouldAlert ? now : prev.lastAlertAtMs,
+      };
+      if (result.shouldAlert) {
+        const bubble = createProximitySpeechBubble(
+          person.displayName,
+          person.distanceMeters,
+          unit,
+          now,
+        );
+        setSpeechByUserId((old) => ({ ...old, [person.userId]: bubble }));
+        void FloatingAvatarBridge.showSpeechBubble(
+          groupType,
+          bubble.text,
+          5000,
+        );
+        setActivityFeed((old) => [
+          {
+            id: `prox-${person.userId}-${now}`,
+            groupId:
+              (groupType === 'partner' ? partnerGroup?.id : circleGroup?.id) ??
+              '',
+            groupType,
+            kind: 'proximity',
+            actorName: person.displayName,
+            actorAnimal: person.animal,
+            summary: bubble.text,
+            emoji: '✨',
+            createdAt: new Date(now).toISOString(),
+          },
+          ...old.slice(0, 29),
+        ]);
+      }
+    };
+
+    if (partnerPerson) checkPerson(partnerPerson, 'partner');
+    friendPeople.forEach((f) => checkPerson(f, 'circle'));
+  }, [profile, partnerPerson, friendPeople, partnerGroup?.id, circleGroup?.id]);
+
+  // Sync dual Android floating bubbles whenever profile or live partner/friend data changes
+  useEffect(() => {
+    if (!profile) return;
+    const partnerVisible = Boolean(
+      profile.floatingPartnerEnabled && partnerPerson,
+    );
+    void FloatingAvatarBridge.updateBubble({
+      bubbleType: 'partner',
+      visible: partnerVisible,
+      animal: partnerPerson?.animal ?? profile.partnerAvatar.animal,
+      accentColor: partnerPerson?.color ?? profile.partnerAvatar.color,
+      label: partnerPerson?.displayName ?? 'Partner',
+      batteryLevel: partnerPerson?.location?.batteryLevel ?? null,
+      isCharging: partnerPerson?.location?.isCharging ?? false,
+      moodEmoji: partnerPerson?.status?.emoji ?? null,
+      reaction: partnerPerson?.reaction ?? 'idle',
+      speechText: partnerPerson?.speechBubble?.text ?? null,
+    });
+
+    const leadFriend = friendPeople[0] ?? null;
+    const circleVisible = Boolean(
+      profile.floatingFriendsEnabled && friendPeople.length > 0,
+    );
+    void FloatingAvatarBridge.updateBubble({
+      bubbleType: 'circle',
+      visible: circleVisible,
+      animal: leadFriend?.animal ?? profile.friendAvatar.animal,
+      accentColor: leadFriend?.color ?? profile.friendAvatar.color,
+      label: circleGroup?.name ?? 'Friends',
+      memberCount: friendPeople.length + 1,
+      batteryLevel: leadFriend?.location?.batteryLevel ?? null,
+      isCharging: leadFriend?.location?.isCharging ?? false,
+      moodEmoji: leadFriend?.status?.emoji ?? null,
+      reaction: leadFriend?.reaction ?? 'idle',
+      speechText: leadFriend?.speechBubble?.text ?? null,
+    });
+  }, [profile, partnerPerson, friendPeople, circleGroup?.name]);
+
+  // Handlers
+  const handleCompleteOnboarding = async (result: OnboardingResult) => {
+    await signInAnonymously(result.displayName);
+    const updated = await updateMyProfile({
+      displayName: result.displayName,
+      partnerAvatar: result.partnerAvatar,
+      friendAvatar: result.friendAvatar,
+    });
+    await setOnboarded(true);
+    setProfile(updated);
+    setOnboardedState(true);
+    await refreshGroups();
+    void registerForPushNotifications();
+  };
+
+  const handleGenerateInvite = async (type: GroupType, circleName?: string) => {
+    setPairingBusy(true);
+    setPairingError(null);
+    try {
+      const existing = type === 'partner' ? partnerGroup : circleGroup;
+      if (existing) {
+        const code = await createInviteCode(existing.id);
+        setActiveInviteCode(code);
+      } else {
+        const { invite } = await createGroupWithInvite(type, circleName);
+        setActiveInviteCode(invite);
+        await refreshGroups();
+      }
+    } catch (err) {
+      setPairingError(
+        err instanceof Error ? err.message : 'Could not create invite code.',
+      );
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleRedeemInvite = async (code: string) => {
+    setPairingBusy(true);
+    setPairingError(null);
+    try {
+      await redeemInviteCode(code);
+      setActiveInviteCode(null);
+      await refreshGroups();
+    } catch (err) {
+      setPairingError(
+        err instanceof Error ? err.message : 'Could not redeem invite code.',
+      );
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleSendBuzz = async (
+    groupType: GroupType,
+    pattern: BuzzPattern,
+    target: 'circle' | string[],
+  ) => {
+    const group = groupType === 'partner' ? partnerGroup : circleGroup;
+    if (!group) return;
+    const toUserIds =
+      target === 'circle'
+        ? friendPeople.map((f) => f.userId)
+        : target.length > 0
+          ? target
+          : partnerPerson
+            ? [partnerPerson.userId]
+            : [];
+    if (toUserIds.length === 0) return;
+    await sendBuzz({ groupId: group.id, toUserIds, pattern });
+    if (pattern !== 'sos') {
+      setLastNormalBuzzAtMs(Date.now());
+    }
+  };
+
+  const handleSelectStatusPreset = async (
+    groupType: GroupType,
+    preset: QuickStatusPreset,
+  ) => {
+    const group = groupType === 'partner' ? partnerGroup : circleGroup;
+    if (!group) return;
+    await setStatus([group.id], {
+      presetKey: preset.key,
+      emoji: preset.emoji,
+      message: preset.label,
+    });
+  };
+
+  const handleSendCustomStatus = async (
+    groupType: GroupType,
+    message: string,
+    emoji: string,
+  ) => {
+    const group = groupType === 'partner' ? partnerGroup : circleGroup;
+    if (!group) return;
+    await setStatus([group.id], {
+      presetKey: null,
+      emoji,
+      message,
+    });
+  };
+
+  const handleClearStatus = async (groupType: GroupType) => {
+    const group = groupType === 'partner' ? partnerGroup : circleGroup;
+    if (!group) return;
+    await clearStatus([group.id]);
+  };
+
+  const handleOpenDirections = (lat: number, lng: number) => {
+    const url = buildGoogleMapsDirectionsUrl(lat, lng);
+    void Linking.openURL(url);
+  };
+
+  const handleAddPlace = async (payload: NewPlacePayload) => {
+    const group =
+      payload.groupType === 'partner'
+        ? (partnerGroup ?? circleGroup)
+        : (circleGroup ?? partnerGroup);
+    if (!group) return;
+    await createPlace({
+      groupId: group.id,
+      name: payload.name,
+      icon: payload.icon,
+      lat: payload.lat,
+      lng: payload.lng,
+      radiusMeters: payload.radiusMeters,
+      alertsEnabled: payload.alertsEnabled,
+    });
+  };
+
+  const handleProfilePatch = async (patch: Partial<UserProfile>) => {
+    if (!profile) return;
+    const updated = await updateMyProfile(patch);
+    setProfile(updated);
+  };
+
+  const myPartnerStatus = useMemo(
+    () => partnerStatuses.find((s) => s.userId === profile?.id) ?? null,
+    [partnerStatuses, profile?.id],
+  );
+  const myFriendsStatus = useMemo(
+    () => circleStatuses.find((s) => s.userId === profile?.id) ?? null,
+    [circleStatuses, profile?.id],
+  );
+
+  if (booting) {
+    return (
+      <GestureHandlerRootView style={styles.root}>
+        <SafeAreaProvider>
+          <View style={styles.loadingContainer}>
+            <Text style={styles.loadingEmoji}>🐾</Text>
+            <ActivityIndicator size="large" color={cozyColors.partner} />
+            <Text style={styles.loadingText}>Waking up PawPing…</Text>
+          </View>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    );
+  }
+
+  if (!onboarded || !profile) {
+    return (
+      <GestureHandlerRootView style={styles.root}>
+        <SafeAreaProvider>
+          <StatusBar style="dark" />
+          <OnboardingScreen
+            initialPartnerAvatar={{
+              animal: 'bunny',
+              color: ANIMALS.bunny.defaultColor,
+            }}
+            initialFriendAvatar={{
+              animal: 'shiba',
+              color: ANIMALS.shiba.defaultColor,
+            }}
+            permissions={permissions}
+            onRequestLocationPermission={async () => {
+              await Location.requestForegroundPermissionsAsync();
+              await refreshPermissions();
+            }}
+            onRequestNotificationPermission={async () => {
+              await Notifications.requestPermissionsAsync();
+              await refreshPermissions();
+            }}
+            onRequestOverlayPermission={async () => {
+              await FloatingAvatarBridge.requestOverlayPermission();
+              await refreshPermissions();
+            }}
+            onComplete={handleCompleteOnboarding}
+          />
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    );
+  }
+
+  const MainTabs = () => (
+    <Tab.Navigator
+      screenOptions={{
+        headerShown: false,
+        tabBarActiveTintColor: cozyColors.text,
+        tabBarInactiveTintColor: cozyColors.textMuted,
+        tabBarStyle: {
+          backgroundColor: cozyColors.surface,
+          borderTopColor: cozyColors.border,
+          height: 64,
+          paddingBottom: 8,
+          paddingTop: 6,
+        },
+      }}
+    >
+      <Tab.Screen
+        name="Dashboard"
+        options={{
+          tabBarLabel: 'Dashboard',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🐾</Text>,
+        }}
+      >
+        {({ navigation }) => (
+          <DashboardScreen
+            initialTab={dashboardTab}
+            profile={profile}
+            connection={connection}
+            partner={partnerPerson}
+            friends={friendPeople}
+            circleName={circleGroup?.name}
+            myPartnerStatus={myPartnerStatus}
+            myFriendsStatus={myFriendsStatus}
+            activityFeed={activityFeed}
+            lastNormalBuzzAtMs={lastNormalBuzzAtMs}
+            onSendBuzz={handleSendBuzz}
+            onSelectStatusPreset={handleSelectStatusPreset}
+            onSendCustomStatus={handleSendCustomStatus}
+            onClearStatus={handleClearStatus}
+            onOpenDirections={(lat, lng) => handleOpenDirections(lat, lng)}
+            onOpenMapForPerson={(uid) => {
+              setMapFocusUserId(uid);
+              navigation.navigate('Map', { focusUserId: uid });
+            }}
+            onOpenPairing={(tab) => {
+              navRef.navigate('Pairing', { initialTab: tab });
+            }}
+          />
+        )}
+      </Tab.Screen>
+
+      <Tab.Screen
+        name="Map"
+        options={{
+          tabBarLabel: 'Live Map',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🗺️</Text>,
+        }}
+      >
+        {({ navigation }) => (
+          <MapScreen
+            profile={profile}
+            myLocation={myLocation}
+            partner={partnerPerson}
+            friends={friendPeople}
+            savedPlaces={places}
+            focusUserId={mapFocusUserId}
+            onOpenDirections={(lat, lng) => handleOpenDirections(lat, lng)}
+            onQuickBuzz={(groupType, uid) =>
+              void handleSendBuzz(groupType, 'short', [uid])
+            }
+            onHoldOpenDashboard={(tab) => {
+              setDashboardTab(tab);
+              navigation.navigate('Dashboard', { tab });
+            }}
+          />
+        )}
+      </Tab.Screen>
+
+      <Tab.Screen
+        name="Places"
+        options={{
+          tabBarLabel: 'Places',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🏠</Text>,
+        }}
+      >
+        {() => (
+          <PlacesScreen
+            places={places}
+            currentLocation={
+              myLocation
+                ? { lat: myLocation.lat, lng: myLocation.lng }
+                : null
+            }
+            onAddPlace={handleAddPlace}
+            onTogglePlaceAlerts={async (placeId, alertsEnabled) => {
+              const target = places.find((p) => p.id === placeId);
+              if (!target) return;
+              await updatePlace(target, { alertsEnabled });
+            }}
+            onDeletePlace={async (placeId) => {
+              const target = places.find((p) => p.id === placeId);
+              if (!target) return;
+              await deletePlace({ id: target.id, groupId: target.groupId });
+            }}
+          />
+        )}
+      </Tab.Screen>
+
+      <Tab.Screen
+        name="Settings"
+        options={{
+          tabBarLabel: 'Settings',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text>,
+        }}
+      >
+        {() => (
+          <SettingsScreen
+            profile={profile}
+            hasPartner={Boolean(partnerGroup)}
+            hasCircle={Boolean(circleGroup)}
+            partnerName={partnerPerson?.displayName ?? null}
+            circleName={circleGroup?.name ?? null}
+            overlayPermissionGranted={permissions.overlayGranted}
+            onToggleFloatingPartner={(enabled) =>
+              void handleProfilePatch({ floatingPartnerEnabled: enabled })
+            }
+            onToggleFloatingFriends={(enabled) =>
+              void handleProfilePatch({ floatingFriendsEnabled: enabled })
+            }
+            onToggleShareWithPartner={(enabled) =>
+              void handleProfilePatch({ shareWithPartner: enabled })
+            }
+            onToggleShareWithFriends={(enabled) =>
+              void handleProfilePatch({ shareWithFriends: enabled })
+            }
+            onChangePartnerAvatar={(avatar: AvatarConfig) =>
+              void handleProfilePatch({ partnerAvatar: avatar })
+            }
+            onChangeFriendAvatar={(avatar: AvatarConfig) =>
+              void handleProfilePatch({ friendAvatar: avatar })
+            }
+            onChangeDistanceUnit={(unit: DistanceUnit) =>
+              void handleProfilePatch({ distanceUnit: unit })
+            }
+            onRequestOverlayPermission={() => {
+              void FloatingAvatarBridge.requestOverlayPermission().then(
+                refreshPermissions,
+              );
+            }}
+            onOpenPairing={(tab) => {
+              navRef.navigate('Pairing', { initialTab: tab });
+            }}
+            onUnpairPartner={async () => {
+              if (!partnerGroup) return;
+              await leaveGroup(partnerGroup.id);
+              await refreshGroups();
+            }}
+            onLeaveCircle={async () => {
+              if (!circleGroup) return;
+              await leaveGroup(circleGroup.id);
+              await refreshGroups();
+            }}
+          />
+        )}
+      </Tab.Screen>
+    </Tab.Navigator>
+  );
+
+  return (
+    <GestureHandlerRootView style={styles.root}>
+      <SafeAreaProvider>
+        <StatusBar style="dark" />
+        <NavigationContainer ref={navRef}>
+          <Stack.Navigator screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="MainTabs" component={MainTabs} />
+            <Stack.Screen
+              name="Pairing"
+              options={{ presentation: 'modal' }}
+            >
+              {({ route, navigation }) => (
+                <PairingScreen
+                  initialTab={route.params?.initialTab ?? 'partner'}
+                  partnerGroup={partnerGroup}
+                  partnerMemberName={partnerPerson?.displayName ?? null}
+                  circleGroup={circleGroup}
+                  circleMemberCount={circleMembers.length}
+                  activeInviteCode={activeInviteCode}
+                  isLoading={pairingBusy}
+                  errorMessage={pairingError}
+                  onGenerateInvite={handleGenerateInvite}
+                  onRedeemInvite={(code) => handleRedeemInvite(code)}
+                  onContinueToApp={() => navigation.goBack()}
+                />
+              )}
+            </Stack.Screen>
+          </Stack.Navigator>
+        </NavigationContainer>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: cozyColors.canvas,
+  },
+  loadingContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: cozyColors.canvas,
+    gap: 12,
+  },
+  loadingEmoji: {
+    fontSize: 44,
+  },
+  loadingText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: cozyColors.text,
+  },
+});

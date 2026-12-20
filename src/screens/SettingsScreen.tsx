@@ -1,0 +1,838 @@
+import React, { useState } from 'react';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  AnimalId,
+  AvatarConfig,
+  DistanceUnit,
+  UserProfile,
+} from '../types/models';
+import {
+  ANIMAL_LIST,
+  ANIMALS,
+  PASTEL_AVATAR_COLORS,
+} from '../constants/animals';
+import {
+  cozyColors,
+  cozyRadii,
+  cozyShadows,
+  cozySpacing,
+  cozyTypography,
+} from '../theme/cozyTheme';
+import { AnimalAvatar } from '../components/AnimalAvatar';
+
+export interface SettingsScreenProps {
+  profile: UserProfile;
+  hasPartner: boolean;
+  hasCircle: boolean;
+  partnerName?: string | null;
+  circleName?: string | null;
+  overlayPermissionGranted?: boolean;
+  onToggleFloatingPartner: (enabled: boolean) => void;
+  onToggleFloatingFriends: (enabled: boolean) => void;
+  onToggleShareWithPartner: (shareEnabled: boolean) => void;
+  onToggleShareWithFriends: (shareEnabled: boolean) => void;
+  onChangePartnerAvatar: (avatar: AvatarConfig) => void;
+  onChangeFriendAvatar: (avatar: AvatarConfig) => void;
+  onChangeDistanceUnit: (unit: DistanceUnit) => void;
+  onRequestOverlayPermission?: () => void;
+  onOpenPairing?: (tab: 'partner' | 'friends') => void;
+  onUnpairPartner: () => void | Promise<void>;
+  onLeaveCircle: () => void | Promise<void>;
+}
+
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({
+  profile,
+  hasPartner,
+  hasCircle,
+  partnerName = null,
+  circleName = null,
+  overlayPermissionGranted = true,
+  onToggleFloatingPartner,
+  onToggleFloatingFriends,
+  onToggleShareWithPartner,
+  onToggleShareWithFriends,
+  onChangePartnerAvatar,
+  onChangeFriendAvatar,
+  onChangeDistanceUnit,
+  onRequestOverlayPermission,
+  onOpenPairing,
+  onUnpairPartner,
+  onLeaveCircle,
+}) => {
+  const [editingSlot, setEditingSlot] = useState<'partner' | 'friends' | null>(
+    null,
+  );
+  const [draftAvatar, setDraftAvatar] = useState<AvatarConfig>(
+    profile.partnerAvatar,
+  );
+  const [duplicateNote, setDuplicateNote] = useState<string | null>(null);
+
+  const openAvatarPicker = (slot: 'partner' | 'friends') => {
+    setEditingSlot(slot);
+    setDuplicateNote(null);
+    setDraftAvatar(
+      slot === 'partner' ? profile.partnerAvatar : profile.friendAvatar,
+    );
+  };
+
+  const handlePickAnimal = (animalId: AnimalId) => {
+    const otherAnimal =
+      editingSlot === 'partner'
+        ? profile.friendAvatar.animal
+        : profile.partnerAvatar.animal;
+
+    if (animalId === otherAnimal) {
+      setDuplicateNote(
+        `Heads up: ${ANIMALS[animalId].name} is already used for your ${
+          editingSlot === 'partner' ? 'Friend Circle' : 'Partner'
+        } bubble. Pick a different animal so both bubbles stay distinct!`,
+      );
+      return;
+    }
+
+    setDuplicateNote(null);
+    setDraftAvatar({
+      animal: animalId,
+      color: ANIMALS[animalId].defaultColor,
+    });
+  };
+
+  const handleSaveAvatar = () => {
+    if (!editingSlot) return;
+    if (editingSlot === 'partner') {
+      onChangePartnerAvatar(draftAvatar);
+    } else {
+      onChangeFriendAvatar(draftAvatar);
+    }
+    setEditingSlot(null);
+  };
+
+  const confirmUnpairPartner = () => {
+    Alert.alert(
+      'Unpair Partner?',
+      `This disconnects you from ${partnerName || 'your partner'} and hides the Partner floating bubble.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Unpair',
+          style: 'destructive',
+          onPress: () => void onUnpairPartner(),
+        },
+      ],
+    );
+  };
+
+  const confirmLeaveCircle = () => {
+    Alert.alert(
+      'Leave Friend Circle?',
+      `You will leave ${circleName || 'your Friend Circle'} and stop sharing location with circle members.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Leave Circle',
+          style: 'destructive',
+          onPress: () => void onLeaveCircle(),
+        },
+      ],
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <Text style={styles.title}>Settings ⚙️</Text>
+        <Text style={styles.subtitle}>
+          Customize your floating avatars, sharing privacy, and spaces.
+        </Text>
+
+        {/* Floating Home Screen Avatars Section */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>🫧 Floating Android Avatars</Text>
+          <Text style={styles.sectionSub}>
+            Each bubble floats independently on your screen — tap to wiggle,
+            hold 500ms to jump straight to that tab.
+          </Text>
+
+          {!overlayPermissionGranted && onRequestOverlayPermission && (
+            <Pressable
+              onPress={onRequestOverlayPermission}
+              style={styles.overlayBanner}
+            >
+              <Text style={styles.overlayBannerText}>
+                ⚠️ Enable &ldquo;Display over other apps&rdquo; to show floating
+                bubbles →
+              </Text>
+            </Pressable>
+          )}
+
+          <View style={styles.toggleRow}>
+            <AnimalAvatar
+              animal={profile.partnerAvatar.animal}
+              color={profile.partnerAvatar.color}
+              groupType="partner"
+              size={44}
+              interactive={false}
+            />
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>Floating Partner Avatar</Text>
+              <Text style={styles.toggleSub}>
+                Blush pink ring • Hold opens Partner tab
+              </Text>
+            </View>
+            <Switch
+              value={profile.floatingPartnerEnabled}
+              onValueChange={onToggleFloatingPartner}
+              trackColor={{
+                false: cozyColors.borderStrong,
+                true: cozyColors.partner,
+              }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.toggleRow}>
+            <AnimalAvatar
+              animal={profile.friendAvatar.animal}
+              color={profile.friendAvatar.color}
+              groupType="circle"
+              size={44}
+              interactive={false}
+            />
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>
+                Floating Friend Circle Avatar
+              </Text>
+              <Text style={styles.toggleSub}>
+                Mint & sky ring • Hold opens Friends tab
+              </Text>
+            </View>
+            <Switch
+              value={profile.floatingFriendsEnabled}
+              onValueChange={onToggleFloatingFriends}
+              trackColor={{
+                false: cozyColors.borderStrong,
+                true: cozyColors.friends,
+              }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+        </View>
+
+        {/* Independent Pause Sharing Toggles */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>🛡️ Pause Location Sharing</Text>
+          <Text style={styles.sectionSub}>
+            Pause live GPS independently for Partner or Friend Circle anytime.
+          </Text>
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>
+                Pause Sharing with Partner
+              </Text>
+              <Text style={styles.toggleSub}>
+                {profile.shareWithPartner
+                  ? 'Currently sharing live location 💕'
+                  : 'Paused — Partner sees your last sleepy spot'}
+              </Text>
+            </View>
+            <Switch
+              value={!profile.shareWithPartner}
+              onValueChange={(paused) => onToggleShareWithPartner(!paused)}
+              trackColor={{
+                false: cozyColors.borderStrong,
+                true: cozyColors.warning,
+              }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>
+                Pause Sharing with Friends
+              </Text>
+              <Text style={styles.toggleSub}>
+                {profile.shareWithFriends
+                  ? 'Currently sharing with your circle ✨'
+                  : 'Paused — Friends cannot see live updates'}
+              </Text>
+            </View>
+            <Switch
+              value={!profile.shareWithFriends}
+              onValueChange={(paused) => onToggleShareWithFriends(!paused)}
+              trackColor={{
+                false: cozyColors.borderStrong,
+                true: cozyColors.warning,
+              }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+        </View>
+
+        {/* Change Animal Avatars */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>🐾 Your Animal Avatars</Text>
+          <View style={styles.avatarCardsRow}>
+            <Pressable
+              onPress={() => openAvatarPicker('partner')}
+              style={[
+                styles.avatarChangeBox,
+                {
+                  backgroundColor: cozyColors.partnerSoft,
+                  borderColor: cozyColors.partner,
+                },
+              ]}
+            >
+              <AnimalAvatar
+                animal={profile.partnerAvatar.animal}
+                color={profile.partnerAvatar.color}
+                groupType="partner"
+                size={58}
+                interactive={false}
+              />
+              <Text style={styles.avatarChangeLabel}>Partner Avatar</Text>
+              <Text style={styles.avatarChangeName}>
+                {ANIMALS[profile.partnerAvatar.animal].name}
+              </Text>
+              <Text style={styles.avatarChangeTap}>Tap to change</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => openAvatarPicker('friends')}
+              style={[
+                styles.avatarChangeBox,
+                {
+                  backgroundColor: cozyColors.friendsSoft,
+                  borderColor: cozyColors.friends,
+                },
+              ]}
+            >
+              <AnimalAvatar
+                animal={profile.friendAvatar.animal}
+                color={profile.friendAvatar.color}
+                groupType="circle"
+                size={58}
+                interactive={false}
+              />
+              <Text style={styles.avatarChangeLabel}>Friends Avatar</Text>
+              <Text style={styles.avatarChangeName}>
+                {ANIMALS[profile.friendAvatar.animal].name}
+              </Text>
+              <Text style={styles.avatarChangeTap}>Tap to change</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Distance Unit Toggle */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>📏 Distance & Speed Units</Text>
+          <View style={styles.unitSegment}>
+            {(
+              [
+                { unit: 'km', label: 'Kilometers (km)' },
+                { unit: 'mi', label: 'Miles (mi)' },
+              ] as const
+            ).map((opt) => {
+              const active = profile.distanceUnit === opt.unit;
+              return (
+                <Pressable
+                  key={opt.unit}
+                  onPress={() => onChangeDistanceUnit(opt.unit)}
+                  style={[
+                    styles.unitBtn,
+                    active && styles.unitBtnActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.unitBtnText,
+                      active && styles.unitBtnTextActive,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* Spaces & Unpair / Leave */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>💌 Partner & Friend Circle</Text>
+
+          {onOpenPairing && (
+            <View style={styles.pairingShortcuts}>
+              <Pressable
+                onPress={() => onOpenPairing('partner')}
+                style={[
+                  styles.pairingBtn,
+                  { backgroundColor: cozyColors.partnerSoft },
+                ]}
+              >
+                <Text style={styles.pairingBtnText}>
+                  {hasPartner ? 'Manage Partner Invite' : 'Pair Partner 💕'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onOpenPairing('friends')}
+                style={[
+                  styles.pairingBtn,
+                  { backgroundColor: cozyColors.friendsSoft },
+                ]}
+              >
+                <Text style={styles.pairingBtnText}>
+                  {hasCircle ? 'Invite Friends ✨' : 'Join / Create Circle ✨'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
+          <View style={styles.dangerRow}>
+            <Pressable
+              disabled={!hasPartner}
+              onPress={confirmUnpairPartner}
+              style={[
+                styles.dangerBtn,
+                !hasPartner && styles.dangerBtnDisabled,
+              ]}
+            >
+              <Text style={styles.dangerBtnText}>Unpair Partner</Text>
+            </Pressable>
+
+            <Pressable
+              disabled={!hasCircle}
+              onPress={confirmLeaveCircle}
+              style={[
+                styles.dangerBtn,
+                !hasCircle && styles.dangerBtnDisabled,
+              ]}
+            >
+              <Text style={styles.dangerBtnText}>Leave Circle</Text>
+            </Pressable>
+          </View>
+        </View>
+      </ScrollView>
+
+      {/* Change Animal Avatar Modal */}
+      <Modal
+        visible={editingSlot !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingSlot(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setEditingSlot(null)}
+          />
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>
+              {editingSlot === 'partner'
+                ? '💕 Choose Partner Avatar'
+                : '✨ Choose Friend Circle Avatar'}
+            </Text>
+
+            <View style={styles.modalPreviewWrap}>
+              <AnimalAvatar
+                animal={draftAvatar.animal}
+                color={draftAvatar.color}
+                groupType={editingSlot === 'partner' ? 'partner' : 'circle'}
+                size={76}
+                reaction="tap_happy"
+              />
+              <Text style={styles.modalPreviewName}>
+                {ANIMALS[draftAvatar.animal].name}
+              </Text>
+            </View>
+
+            {!!duplicateNote && (
+              <View style={styles.duplicateBanner}>
+                <Text style={styles.duplicateText}>{duplicateNote}</Text>
+              </View>
+            )}
+
+            <View style={styles.animalGrid}>
+              {ANIMAL_LIST.map((animal) => {
+                const selected = draftAvatar.animal === animal.id;
+                const usedByOther =
+                  editingSlot === 'partner'
+                    ? profile.friendAvatar.animal === animal.id
+                    : profile.partnerAvatar.animal === animal.id;
+
+                return (
+                  <Pressable
+                    key={animal.id}
+                    onPress={() => handlePickAnimal(animal.id)}
+                    style={[
+                      styles.animalCell,
+                      selected && {
+                        backgroundColor:
+                          editingSlot === 'partner'
+                            ? cozyColors.partnerSoft
+                            : cozyColors.friendsSoft,
+                        borderColor:
+                          editingSlot === 'partner'
+                            ? cozyColors.partner
+                            : cozyColors.friends,
+                      },
+                      usedByOther && { opacity: 0.55 },
+                    ]}
+                  >
+                    <AnimalAvatar
+                      animal={animal.id}
+                      color={animal.defaultColor}
+                      groupType={
+                        editingSlot === 'partner' ? 'partner' : 'circle'
+                      }
+                      size={44}
+                      showRing={selected}
+                      interactive={false}
+                    />
+                    <Text style={styles.animalCellLabel} numberOfLines={1}>
+                      {animal.name.split(' ')[1] ?? animal.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.swatchRow}>
+              {PASTEL_AVATAR_COLORS.map((hex) => (
+                <Pressable
+                  key={hex}
+                  onPress={() =>
+                    setDraftAvatar((prev) => ({ ...prev, color: hex }))
+                  }
+                  style={[
+                    styles.swatch,
+                    { backgroundColor: hex },
+                    draftAvatar.color === hex && styles.swatchSelected,
+                  ]}
+                />
+              ))}
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setEditingSlot(null)}
+                style={styles.cancelBtn}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleSaveAvatar}
+                style={[
+                  styles.saveBtn,
+                  {
+                    backgroundColor:
+                      editingSlot === 'partner'
+                        ? cozyColors.partner
+                        : cozyColors.friends,
+                  },
+                ]}
+              >
+                <Text style={styles.saveBtnText}>Save Avatar</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+};
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: cozyColors.canvas,
+  },
+  scrollContent: {
+    padding: cozySpacing.md,
+    paddingBottom: 36,
+    gap: 16,
+  },
+  title: {
+    ...cozyTypography.title,
+  },
+  subtitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: cozyColors.textSecondary,
+    marginTop: -8,
+  },
+  card: {
+    backgroundColor: cozyColors.surface,
+    borderRadius: cozyRadii.card,
+    padding: cozySpacing.md,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    gap: 12,
+    ...cozyShadows.card,
+  },
+  sectionTitle: {
+    ...cozyTypography.sectionTitle,
+  },
+  sectionSub: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: cozyColors.textSecondary,
+    marginTop: -6,
+  },
+  overlayBanner: {
+    backgroundColor: cozyColors.warningSoft,
+    borderRadius: cozyRadii.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: cozyColors.warning,
+  },
+  overlayBannerText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#9A570C',
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  toggleTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  toggleTitle: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  toggleSub: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: cozyColors.textSecondary,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: cozyColors.border,
+  },
+  avatarCardsRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  avatarChangeBox: {
+    flex: 1,
+    borderRadius: cozyRadii.md,
+    padding: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    gap: 4,
+  },
+  avatarChangeLabel: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: cozyColors.textSecondary,
+    marginTop: 4,
+  },
+  avatarChangeName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  avatarChangeTap: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: cozyColors.textMuted,
+  },
+  unitSegment: {
+    flexDirection: 'row',
+    backgroundColor: cozyColors.canvas,
+    borderRadius: cozyRadii.pill,
+    padding: 4,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    gap: 6,
+  },
+  unitBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: cozyRadii.pill,
+    alignItems: 'center',
+  },
+  unitBtnActive: {
+    backgroundColor: cozyColors.surface,
+    ...cozyShadows.soft,
+  },
+  unitBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: cozyColors.textSecondary,
+  },
+  unitBtnTextActive: {
+    color: cozyColors.text,
+    fontWeight: '800',
+  },
+  pairingShortcuts: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  pairingBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: cozyRadii.md,
+    alignItems: 'center',
+  },
+  pairingBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  dangerRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  dangerBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: cozyRadii.md,
+    backgroundColor: cozyColors.dangerSoft,
+    borderWidth: 1.5,
+    borderColor: cozyColors.danger,
+    alignItems: 'center',
+  },
+  dangerBtnDisabled: {
+    opacity: 0.4,
+  },
+  dangerBtnText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: cozyColors.dangerDeep,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: cozyColors.scrim,
+    justifyContent: 'center',
+    padding: cozySpacing.md,
+  },
+  modalCard: {
+    backgroundColor: cozyColors.surface,
+    borderRadius: cozyRadii.card,
+    padding: cozySpacing.lg,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    gap: 12,
+    ...cozyShadows.floating,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: cozyColors.text,
+    textAlign: 'center',
+  },
+  modalPreviewWrap: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  modalPreviewName: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  duplicateBanner: {
+    backgroundColor: cozyColors.warningSoft,
+    borderRadius: cozyRadii.sm,
+    padding: 9,
+    borderWidth: 1,
+    borderColor: cozyColors.warning,
+  },
+  duplicateText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#9A570C',
+  },
+  animalGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    justifyContent: 'space-between',
+  },
+  animalCell: {
+    width: '23%',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderRadius: cozyRadii.md,
+    backgroundColor: cozyColors.canvas,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    gap: 4,
+  },
+  animalCellLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: cozyColors.text,
+  },
+  swatchRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  swatch: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    ...cozyShadows.soft,
+  },
+  swatchSelected: {
+    borderColor: cozyColors.text,
+    borderWidth: 2.5,
+    transform: [{ scale: 1.1 }],
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  cancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: cozyRadii.md,
+    backgroundColor: cozyColors.surfaceMuted,
+    alignItems: 'center',
+  },
+  cancelBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: cozyColors.textSecondary,
+  },
+  saveBtn: {
+    flex: 1.4,
+    paddingVertical: 12,
+    borderRadius: cozyRadii.md,
+    alignItems: 'center',
+  },
+  saveBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+});
