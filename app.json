@@ -4,12 +4,14 @@
     "slug": "partner-map",
     "version": "1.0.0",
     "scheme": "partnermap",
+    "icon": "./assets/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "platforms": ["android"],
     "android": {
       "package": "com.pawping.partnermap",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFF8F2"
       },
       "permissions": [
