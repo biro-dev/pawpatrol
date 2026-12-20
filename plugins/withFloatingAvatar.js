@@ -3,6 +3,7 @@ const {
   createRunOncePlugin,
   withAndroidManifest,
   withDangerousMod,
+  withGradleProperties,
   withMainApplication,
 } = require('@expo/config-plugins');
 const fs = require('fs');
@@ -246,10 +247,25 @@ const withFloatingAvatarMainApplication = (config) =>
     return modConfig;
   });
 
+const withKotlinVersionFix = (config) =>
+  withGradleProperties(config, (modConfig) => {
+    const key = 'android.kotlinVersion';
+    const existing = modConfig.modResults.find(
+      (item) => item.type === 'property' && item.key === key,
+    );
+    if (existing) {
+      existing.value = '1.9.25';
+    } else {
+      modConfig.modResults.push({ type: 'property', key, value: '1.9.25' });
+    }
+    return modConfig;
+  });
+
 const withFloatingAvatar = (config) => {
   let nextConfig = withFloatingAvatarManifest(config);
   nextConfig = withFloatingAvatarSources(nextConfig);
   nextConfig = withFloatingAvatarMainApplication(nextConfig);
+  nextConfig = withKotlinVersionFix(nextConfig);
   return nextConfig;
 };
 
