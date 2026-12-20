@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Linking,
   Pressable,
@@ -29,11 +29,9 @@ import {
   cozyRadii,
   cozyShadows,
   cozySpacing,
-  cozyTypography,
 } from '../theme/cozyTheme';
 import { AnimalAvatar } from '../components/AnimalAvatar';
 import { SpeechBubble } from '../components/SpeechBubble';
-import { getBatteryPillColors } from '../components/PartnerPin';
 import { BuzzBar } from '../components/BuzzBar';
 import { QuickStatusRow } from '../components/QuickStatusRow';
 
@@ -89,52 +87,35 @@ function formatDistanceLocal(
   unit: DistanceUnit,
 ): string {
   if (typeof meters !== 'number' || !Number.isFinite(meters)) {
-    return 'Distance --';
+    return '--';
   }
   if (unit === 'mi') {
     const yards = meters * 1.09361;
-    if (yards < 500) {
-      return `${Math.round(yards)} yd`;
-    }
+    if (yards < 500) return `${Math.round(yards)} yd`;
     return `${(meters / 1609.344).toFixed(1)} mi`;
   }
-  if (meters < 1000) {
-    return `${Math.round(meters)} m`;
-  }
+  if (meters < 1000) return `${Math.round(meters)} m`;
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
-function formatSpeedLocal(
-  speedMps: number | null | undefined,
-  unit: DistanceUnit,
-): string {
-  if (typeof speedMps !== 'number' || !Number.isFinite(speedMps) || speedMps < 0.3) {
-    return 'Resting';
-  }
-  if (unit === 'mi') {
-    return `${Math.round(speedMps * 2.23694)} mph`;
-  }
-  return `${Math.round(speedMps * 3.6)} km/h`;
-}
-
-function getMovementBadge(state: MovementState | undefined) {
+function getMovementShort(state: MovementState | undefined): string {
   switch (state) {
     case 'driving':
-      return { emoji: '🚗', label: 'Driving' };
+      return '🚗 Driving';
     case 'walking':
-      return { emoji: '🚶', label: 'Walking' };
+      return '🚶 Walking';
     case 'stationary':
     default:
-      return { emoji: '🛋️', label: 'Cozy & still' };
+      return '🛋️ Still';
   }
 }
 
 function formatRelativeTime(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-  if (Number.isNaN(diffSec) || diffSec < 45) return 'Just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return `${Math.floor(diffSec / 86400)}d ago`;
+  if (Number.isNaN(diffSec) || diffSec < 45) return 'now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  return `${Math.floor(diffSec / 86400)}d`;
 }
 
 function openGoogleMapsDefault(lat: number, lng: number) {
@@ -144,7 +125,7 @@ function openGoogleMapsDefault(lat: number, lng: number) {
   void Linking.openURL(url);
 }
 
-export const DashboardScreen: React.FC<DashboardScreenProps> = ({
+const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
   initialTab = 'partner',
   profile,
   connection,
@@ -166,6 +147,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'partner' | 'friends'>(initialTab);
   const [selectedFriendId, setSelectedFriendId] = useState<string | null>(null);
+  const [showActivity, setShowActivity] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -174,6 +156,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const groupType: GroupType = activeTab === 'partner' ? 'partner' : 'circle';
   const activeMyStatus =
     activeTab === 'partner' ? myPartnerStatus : myFriendsStatus;
+
+  const filteredFeed = useMemo(
+    () => activityFeed.filter((item) => item.groupType === groupType),
+    [activityFeed, groupType],
+  );
 
   const handleDirections = (person: DashboardPerson) => {
     if (!person.location) return;
@@ -188,35 +175,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     openGoogleMapsDefault(person.location.lat, person.location.lng);
   };
 
-  const getConnectionPill = () => {
-    if (!connection.isConnected || connection.networkType === 'none') {
-      return {
-        label:
-          connection.queuedCount > 0
-            ? `Offline • ${connection.queuedCount} queued`
-            : 'Offline',
-        icon: '☁️',
-        bg: cozyColors.warningSoft,
-        text: '#A85F0E',
-      };
-    }
-    if (connection.networkType === 'wifi') {
-      return {
-        label: 'Wi-Fi',
-        icon: '📶',
-        bg: cozyColors.successSoft,
-        text: '#2B7D56',
-      };
-    }
-    return {
-      label: 'Mobile Data',
-      icon: '📡',
-      bg: cozyColors.friendsSkySoft,
-      text: '#346EA8',
-    };
-  };
-
-  const connPill = getConnectionPill();
+  const connDotColor =
+    !connection.isConnected || connection.networkType === 'none'
+      ? cozyColors.warning
+      : cozyColors.success;
+  const connLabel =
+    !connection.isConnected || connection.networkType === 'none'
+      ? 'Offline'
+      : connection.networkType === 'wifi'
+        ? 'Wi-Fi'
+        : 'Data';
 
   const renderPersonCard = (
     person: DashboardPerson,
@@ -224,19 +192,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     isHero: boolean,
   ) => {
     const loc = person.location;
-    const batteryColors = getBatteryPillColors(
-      loc?.batteryLevel,
-      loc?.isCharging ?? false,
-    );
-    const movement = getMovementBadge(loc?.movementState);
     const distanceLabel = formatDistanceLocal(
       person.distanceMeters,
       profile.distanceUnit,
     );
-    const speedLabel =
-      person.speedText ??
-      formatSpeedLocal(loc?.speedMps, profile.distanceUnit);
-
     const isSelectedFriend =
       cardGroupType === 'circle' && selectedFriendId === person.userId;
 
@@ -267,6 +226,17 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           }
         : null);
 
+    const batteryText =
+      typeof loc?.batteryLevel === 'number'
+        ? `${loc.isCharging ? '⚡' : '🔋'} ${Math.round(loc.batteryLevel)}%`
+        : null;
+
+    const metaParts = [
+      batteryText,
+      getMovementShort(loc?.movementState),
+      distanceLabel !== '--' ? `📍 ${distanceLabel}` : null,
+    ].filter(Boolean);
+
     return (
       <Pressable
         key={person.userId}
@@ -280,80 +250,34 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         }
         style={[
           styles.personCard,
-          cardGroupType === 'partner'
-            ? styles.partnerCardBorder
-            : styles.friendCardBorder,
           isSelectedFriend && styles.friendCardSelected,
         ]}
       >
-        {/* Floating SpeechBubble above avatar */}
         {statusBubble && (
-          <View style={styles.cardBubbleWrap}>
+          <View style={styles.bubbleWrap}>
             <SpeechBubble
               message={statusBubble}
               groupType={cardGroupType}
-              compact={!isHero}
+              compact
             />
           </View>
         )}
 
-        <View style={styles.personMainRow}>
+        <View style={styles.personRow}>
           <AnimalAvatar
             animal={person.animal}
             color={person.color}
             groupType={cardGroupType}
-            size={isHero ? 78 : 58}
+            size={isHero ? 68 : 54}
             reaction={effectiveReaction}
             moodEmoji={person.status?.emoji ?? null}
             onTap={() => onAvatarTap?.(cardGroupType, person.userId)}
           />
 
-          <View style={styles.personInfoCol}>
-            <View style={styles.personNameRow}>
+          <View style={styles.personInfo}>
+            <View style={styles.nameRow}>
               <Text style={styles.personName} numberOfLines={1}>
                 {person.displayName}
-              </Text>
-              {person.isStale && (
-                <View style={styles.stalePill}>
-                  <Text style={styles.staleText}>zZz</Text>
-                </View>
-              )}
-            </View>
-
-            {/* Telemetry pills: Battery + Movement/Speed */}
-            <View style={styles.telemetryRow}>
-              {typeof loc?.batteryLevel === 'number' && (
-                <View
-                  style={[
-                    styles.metaPill,
-                    {
-                      backgroundColor: batteryColors.bg,
-                      borderColor: batteryColors.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[styles.metaPillText, { color: batteryColors.text }]}
-                  >
-                    {loc.isCharging ? '⚡ ' : '🔋 '}
-                    {Math.round(loc.batteryLevel)}%
-                  </Text>
-                </View>
-              )}
-
-              <View style={styles.metaPill}>
-                <Text style={styles.metaPillText}>
-                  {movement.emoji} {movement.label}
-                  {loc?.movementState !== 'stationary' ? ` • ${speedLabel}` : ''}
-                </Text>
-              </View>
-            </View>
-
-            {/* Distance + ETA row */}
-            <View style={styles.distanceRow}>
-              <Text style={styles.distanceText}>
-                📍 {distanceLabel}
-                {person.etaText ? ` • ${person.etaText}` : ''}
               </Text>
               {loc?.updatedAt && (
                 <Text style={styles.updatedText}>
@@ -361,40 +285,34 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 </Text>
               )}
             </View>
-          </View>
-        </View>
 
-        {/* Action row: Google Maps Directions + View on Map */}
-        <View style={styles.cardActionRow}>
-          <Pressable
-            disabled={!loc}
-            onPress={() => handleDirections(person)}
-            style={[
-              styles.directionsBtn,
-              !loc && { opacity: 0.45 },
-            ]}
-          >
-            <Text style={styles.directionsBtnText}>
-              🧭 Google Maps Directions
+            <Text style={styles.metaLine} numberOfLines={1}>
+              {metaParts.join('  ·  ')}
             </Text>
-          </Pressable>
 
-          {onOpenMapForPerson && (
-            <Pressable
-              onPress={() => onOpenMapForPerson(person.userId)}
-              style={styles.mapShortcutBtn}
-            >
-              <Text style={styles.mapShortcutText}>🗺️ Map</Text>
-            </Pressable>
-          )}
+            <View style={styles.actionChipsRow}>
+              <Pressable
+                disabled={!loc}
+                onPress={() => handleDirections(person)}
+                style={[styles.actionChip, !loc && { opacity: 0.4 }]}
+              >
+                <Text style={styles.actionChipText}>🧭 Directions</Text>
+              </Pressable>
+
+              {onOpenMapForPerson && (
+                <Pressable
+                  onPress={() => onOpenMapForPerson(person.userId)}
+                  style={styles.actionChip}
+                >
+                  <Text style={styles.actionChipText}>🗺️ Map</Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
         </View>
       </Pressable>
     );
   };
-
-  const filteredFeed = activityFeed.filter(
-    (item) => item.groupType === groupType,
-  );
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -402,34 +320,27 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Top bar: Greeting + Connection badge */}
+        {/* Minimal Top Header */}
         <View style={styles.topBar}>
-          <View>
-            <Text style={styles.greeting}>Hi, {profile.displayName} 🐾</Text>
-            <Text style={styles.subGreeting}>
-              Tap an animal to say hi • Hold to jump in
-            </Text>
-          </View>
+          <Text style={styles.greeting} numberOfLines={1}>
+            Hi, {profile.displayName}
+          </Text>
 
-          <View
-            style={[styles.connectionBadge, { backgroundColor: connPill.bg }]}
-          >
-            <Text style={[styles.connectionText, { color: connPill.text }]}>
-              {connPill.icon} {connPill.label}
-            </Text>
+          <View style={styles.connectionPill}>
+            <View
+              style={[styles.connDot, { backgroundColor: connDotColor }]}
+            />
+            <Text style={styles.connectionText}>{connLabel}</Text>
           </View>
         </View>
 
-        {/* Segmented Partner / Friends switcher */}
+        {/* Clean Segmented Switcher */}
         <View style={styles.segmentWrap}>
           <Pressable
             onPress={() => setActiveTab('partner')}
             style={[
               styles.segmentBtn,
-              activeTab === 'partner' && {
-                backgroundColor: cozyColors.partnerSoft,
-                borderColor: cozyColors.partner,
-              },
+              activeTab === 'partner' && styles.segmentBtnActive,
             ]}
           >
             <Text
@@ -446,10 +357,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             onPress={() => setActiveTab('friends')}
             style={[
               styles.segmentBtn,
-              activeTab === 'friends' && {
-                backgroundColor: cozyColors.friendsSoft,
-                borderColor: cozyColors.friends,
-              },
+              activeTab === 'friends' && styles.segmentBtnActive,
             ]}
           >
             <Text
@@ -458,22 +366,22 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 activeTab === 'friends' && { color: cozyColors.friendsDeep },
               ]}
             >
-              ✨ Friends ({friends.length})
+              ✨ Friends{friends.length > 0 ? ` (${friends.length})` : ''}
             </Text>
           </Pressable>
         </View>
 
-        {/* Partner or Friend Circle Cards */}
+        {/* Hero Person / Friends List */}
         {activeTab === 'partner' ? (
           partner ? (
             renderPersonCard(partner, 'partner', true)
           ) : (
             <View style={styles.emptyCard}>
-              <Text style={styles.emptyEmoji}>🐰💌🐱</Text>
-              <Text style={styles.emptyTitle}>No partner paired yet</Text>
+              <Text style={styles.emptyEmoji}>🐰💕🐱</Text>
+              <Text style={styles.emptyTitle}>Pair with your partner</Text>
               <Text style={styles.emptySub}>
-                Share a 6-character code to unlock your private blush-pink
-                floating avatar, live battery, and heartbeat buzzes.
+                Share a 6-digit code to see each other on the map and float on
+                each other's screen.
               </Text>
               {onOpenPairing && (
                 <Pressable
@@ -483,30 +391,21 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                     { backgroundColor: cozyColors.partner },
                   ]}
                 >
-                  <Text style={styles.emptyCtaText}>Pair with Partner 💕</Text>
+                  <Text style={styles.emptyCtaText}>Connect Partner</Text>
                 </Pressable>
               )}
             </View>
           )
         ) : friends.length > 0 ? (
           <View style={styles.friendsList}>
-            <View style={styles.circleHeaderRow}>
-              <Text style={styles.circleTitle}>
-                🌈 {circleName || 'Friend Circle'}
-              </Text>
-              <Text style={styles.circleHint}>
-                Tap a friend card to buzz individually
-              </Text>
-            </View>
             {friends.map((friend) => renderPersonCard(friend, 'circle', false))}
           </View>
         ) : (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyEmoji}>🐸✨🦊</Text>
-            <Text style={styles.emptyTitle}>Your Friend Circle is cozy & empty</Text>
+            <Text style={styles.emptyTitle}>Start a Friend Circle</Text>
             <Text style={styles.emptySub}>
-              Invite up to 12 friends for group buzzes, shared places, and a
-              mint floating Friend Circle avatar.
+              Invite up to 12 friends with their own separate floating avatar.
             </Text>
             {onOpenPairing && (
               <Pressable
@@ -516,13 +415,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   { backgroundColor: cozyColors.friends },
                 ]}
               >
-                <Text style={styles.emptyCtaText}>Create or Join Circle ✨</Text>
+                <Text style={styles.emptyCtaText}>Create or Join Circle</Text>
               </Pressable>
             )}
           </View>
         )}
 
-        {/* BuzzBar */}
+        {/* Buzz Controls */}
         {(activeTab === 'partner' ? !!partner : friends.length > 0) && (
           <BuzzBar
             groupType={groupType}
@@ -550,7 +449,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           />
         )}
 
-        {/* Quick Status Row */}
+        {/* Airy Quick Status Chips */}
         <QuickStatusRow
           activePresetKey={activeMyStatus?.presetKey ?? null}
           activeMessage={activeMyStatus?.message ?? null}
@@ -565,41 +464,49 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           }
         />
 
-        {/* Recent Activity Feed */}
-        <View style={styles.feedCard}>
-          <Text style={styles.feedTitle}>🧸 Recent Activity</Text>
-          {filteredFeed.length === 0 ? (
-            <Text style={styles.feedEmpty}>
-              Quiet and cozy so far — send a buzz or quick status to say hi!
-            </Text>
-          ) : (
-            filteredFeed.slice(0, 8).map((item) => {
-              const animalMeta = getAnimalMeta(item.actorAnimal);
-              return (
-                <View key={item.id} style={styles.feedRow}>
-                  <View style={styles.feedIconBubble}>
-                    <Text style={styles.feedIconText}>
-                      {item.emoji || animalMeta.emoji}
-                    </Text>
-                  </View>
-                  <View style={styles.feedTextCol}>
-                    <Text style={styles.feedSummary}>
-                      <Text style={styles.feedActor}>{item.actorName} </Text>
-                      {item.summary}
-                    </Text>
-                    <Text style={styles.feedTime}>
-                      {formatRelativeTime(item.createdAt)}
-                    </Text>
-                  </View>
-                </View>
-              );
-            })
-          )}
-        </View>
+        {/* Collapsible Recent Activity (keeps screen uncluttered) */}
+        {filteredFeed.length > 0 && (
+          <View style={styles.activitySection}>
+            <Pressable
+              onPress={() => setShowActivity((v) => !v)}
+              style={styles.activityHeader}
+            >
+              <Text style={styles.activityTitle}>
+                Recent ({filteredFeed.length})
+              </Text>
+              <Text style={styles.activityToggle}>
+                {showActivity ? 'Hide' : 'Show'}
+              </Text>
+            </Pressable>
+
+            {showActivity && (
+              <View style={styles.activityList}>
+                {filteredFeed.slice(0, 6).map((item) => {
+                  const animal = getAnimalMeta(item.actorAnimal);
+                  return (
+                    <View key={item.id} style={styles.activityRow}>
+                      <Text style={styles.activityEmoji}>
+                        {item.emoji || animal.emoji}
+                      </Text>
+                      <Text style={styles.activitySummary} numberOfLines={2}>
+                        {item.summary}
+                      </Text>
+                      <Text style={styles.activityTime}>
+                        {formatRelativeTime(item.createdAt)}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
 };
+
+export const DashboardScreen = React.memo(DashboardScreenInner);
 
 const styles = StyleSheet.create({
   safeArea: {
@@ -607,286 +514,204 @@ const styles = StyleSheet.create({
     backgroundColor: cozyColors.canvas,
   },
   scrollContent: {
-    padding: cozySpacing.md,
+    paddingHorizontal: cozySpacing.lg,
+    paddingTop: cozySpacing.md,
     paddingBottom: 32,
-    gap: 16,
+    gap: 18,
   },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
   },
   greeting: {
-    ...cozyTypography.title,
+    fontSize: 24,
+    fontWeight: '800',
+    color: cozyColors.text,
+    letterSpacing: -0.4,
+    flex: 1,
   },
-  subGreeting: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: cozyColors.textMuted,
-    marginTop: 2,
-  },
-  connectionBadge: {
-    paddingHorizontal: 11,
+  connectionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: cozyColors.surface,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: cozyRadii.pill,
+    ...cozyShadows.soft,
+  },
+  connDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   connectionText: {
-    fontSize: 11.5,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
+    color: cozyColors.textSecondary,
   },
   segmentWrap: {
     flexDirection: 'row',
-    backgroundColor: cozyColors.surface,
-    borderRadius: cozyRadii.pill,
+    backgroundColor: cozyColors.surfaceMuted,
     padding: 4,
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
-    gap: 6,
+    borderRadius: cozyRadii.pill,
   },
   segmentBtn: {
     flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
     paddingVertical: 10,
     borderRadius: cozyRadii.pill,
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: 'transparent',
+  },
+  segmentBtnActive: {
+    backgroundColor: cozyColors.surface,
+    ...cozyShadows.soft,
   },
   segmentText: {
     fontSize: 14,
-    fontWeight: '800',
+    fontWeight: '700',
     color: cozyColors.textSecondary,
   },
   personCard: {
     backgroundColor: cozyColors.surface,
     borderRadius: cozyRadii.card,
-    padding: cozySpacing.md,
-    borderWidth: 2,
+    padding: 18,
     gap: 12,
     ...cozyShadows.card,
   },
-  partnerCardBorder: {
-    borderColor: cozyColors.partnerSoft,
-  },
-  friendCardBorder: {
-    borderColor: cozyColors.friendsSoft,
-  },
   friendCardSelected: {
+    borderWidth: 2,
     borderColor: cozyColors.friends,
-    backgroundColor: '#FBFFFD',
   },
-  cardBubbleWrap: {
+  bubbleWrap: {
     alignItems: 'flex-start',
-    marginBottom: -4,
   },
-  personMainRow: {
+  personRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 16,
   },
-  personInfoCol: {
+  personInfo: {
     flex: 1,
     gap: 6,
   },
-  personNameRow: {
+  nameRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 8,
   },
   personName: {
     fontSize: 19,
     fontWeight: '800',
     color: cozyColors.text,
-    flexShrink: 1,
-  },
-  stalePill: {
-    backgroundColor: cozyColors.lavenderSoft,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: cozyRadii.pill,
-  },
-  staleText: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    color: '#6B52B5',
-  },
-  telemetryRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  metaPill: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: cozyRadii.pill,
-    backgroundColor: cozyColors.canvas,
-    borderWidth: 1,
-    borderColor: cozyColors.border,
-  },
-  metaPillText: {
-    fontSize: 11.5,
-    fontWeight: '800',
-    color: cozyColors.text,
-  },
-  distanceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  distanceText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: cozyColors.textSecondary,
-    flexShrink: 1,
+    flex: 1,
   },
   updatedText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     color: cozyColors.textMuted,
   },
-  cardActionRow: {
+  metaLine: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: cozyColors.textSecondary,
+  },
+  actionChipsRow: {
     flexDirection: 'row',
     gap: 8,
+    marginTop: 4,
   },
-  directionsBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: cozyRadii.md,
-    backgroundColor: cozyColors.friendsSkySoft,
-    borderWidth: 1.5,
-    borderColor: cozyColors.friendsSky,
-    alignItems: 'center',
+  actionChip: {
+    backgroundColor: cozyColors.canvasWarm,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: cozyRadii.pill,
   },
-  directionsBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: cozyColors.text,
-  },
-  mapShortcutBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: cozyRadii.md,
-    backgroundColor: cozyColors.canvas,
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  mapShortcutText: {
-    fontSize: 13,
-    fontWeight: '800',
+  actionChipText: {
+    fontSize: 12,
+    fontWeight: '700',
     color: cozyColors.text,
   },
   friendsList: {
     gap: 12,
   },
-  circleHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 2,
-  },
-  circleTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: cozyColors.text,
-  },
-  circleHint: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: cozyColors.textMuted,
-  },
   emptyCard: {
     backgroundColor: cozyColors.surface,
     borderRadius: cozyRadii.card,
-    padding: cozySpacing.lg,
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
+    paddingVertical: 28,
+    paddingHorizontal: 22,
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     ...cozyShadows.card,
   },
   emptyEmoji: {
-    fontSize: 32,
+    fontSize: 36,
   },
   emptyTitle: {
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: '800',
     color: cozyColors.text,
-    textAlign: 'center',
   },
   emptySub: {
     fontSize: 13,
-    fontWeight: '500',
     color: cozyColors.textSecondary,
     textAlign: 'center',
     lineHeight: 19,
   },
   emptyCta: {
     marginTop: 6,
-    paddingHorizontal: 20,
+    paddingHorizontal: 22,
     paddingVertical: 12,
     borderRadius: cozyRadii.pill,
-    ...cozyShadows.soft,
   },
   emptyCtaText: {
     fontSize: 14,
     fontWeight: '800',
-    color: cozyColors.text,
+    color: cozyColors.textOnAccent,
   },
-  feedCard: {
+  activitySection: {
     backgroundColor: cozyColors.surface,
-    borderRadius: cozyRadii.card,
-    padding: cozySpacing.md,
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
-    gap: 12,
-    ...cozyShadows.card,
+    borderRadius: cozyRadii.md,
+    padding: 14,
+    gap: 10,
+    ...cozyShadows.soft,
   },
-  feedTitle: {
-    ...cozyTypography.cardTitle,
+  activityHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
-  feedEmpty: {
+  activityTitle: {
     fontSize: 13,
-    fontWeight: '500',
-    color: cozyColors.textMuted,
+    fontWeight: '700',
+    color: cozyColors.textSecondary,
   },
-  feedRow: {
+  activityToggle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: cozyColors.partnerDeep,
+  },
+  activityList: {
+    gap: 10,
+  },
+  activityRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
-  feedIconBubble: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: cozyColors.canvas,
-    borderWidth: 1,
-    borderColor: cozyColors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
+  activityEmoji: {
+    fontSize: 16,
   },
-  feedIconText: {
-    fontSize: 17,
-  },
-  feedTextCol: {
+  activitySummary: {
     flex: 1,
-    gap: 2,
-  },
-  feedSummary: {
-    fontSize: 13.5,
-    fontWeight: '500',
+    fontSize: 13,
     color: cozyColors.text,
   },
-  feedActor: {
-    fontWeight: '800',
-    color: cozyColors.text,
-  },
-  feedTime: {
+  activityTime: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
     color: cozyColors.textMuted,
   },
 });

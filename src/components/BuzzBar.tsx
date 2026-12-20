@@ -264,12 +264,11 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
 
   return (
     <View style={styles.card}>
-      <View style={styles.headerRow}>
-        <Text style={styles.title}>
-          {isSos ? '🆘 Urgent SOS Buzz' : '🐾 Send a Buzz'}
+      {isSos && (
+        <Text style={[styles.hint, { color: cozyColors.dangerDeep }]}>
+          🆘 Hold 1.2s for urgent SOS alert
         </Text>
-        <Text style={styles.hint}>{currentPatternMeta.hint}</Text>
-      </View>
+      )}
 
       {/* Circle target switcher (Whole Circle vs individual friend) */}
       {groupType === 'circle' && circleMembers.length > 0 && onSelectRecipient && (

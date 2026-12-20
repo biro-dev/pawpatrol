@@ -129,6 +129,8 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private enum class EyeStyle { NORMAL, HAPPY, CLOSED, BLINK, EXCITED, WORRIED, TIRED }
 
+    private enum class IdleGesture { NONE, LOOK_AROUND, WIGGLE, HAPPY_HOP, WAVE_PAW, COZY_STRETCH }
+
     private class Palette(val fur: Int, val inner: Int, val muzzle: Int, val dark: Int)
 
     private class Heart(val dx: Float, val delayMs: Float, val size: Float, val drift: Float, val color: Int)
@@ -210,6 +212,18 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private var loopAnimator: ValueAnimator? = null
     private var loopT = 0f
+
+    private var activeGesture: IdleGesture = IdleGesture.NONE
+    private var gestureT = 0f
+    private var gestureAnimator: ValueAnimator? = null
+    private val scheduleGestureRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (isAttachedToWindow && tapElapsedMs < 0f && state.reaction != "sos") {
+                playRandomIdleGesture()
+            }
+            postDelayed(this, 3600L + Random.nextLong(3000L))
+        }
+    }
 
     private var blinking = false
     private val endBlinkRunnable = Runnable {
@@ -440,18 +454,62 @@ class AvatarBubbleView(context: Context) : View(context) {
         super.onAttachedToWindow()
         updateReactionLoop()
         removeCallbacks(blinkRunnable)
-        postDelayed(blinkRunnable, 2500L)
+        postDelayed(blinkRunnable, 2200L)
+        removeCallbacks(scheduleGestureRunnable)
+        postDelayed(scheduleGestureRunnable, 2600L)
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(blinkRunnable)
         removeCallbacks(endBlinkRunnable)
         removeCallbacks(hideSpeechRunnable)
+        removeCallbacks(scheduleGestureRunnable)
         tapAnimator?.cancel()
         speechAnimator?.cancel()
+        gestureAnimator?.cancel()
+        gestureAnimator = null
+        activeGesture = IdleGesture.NONE
         loopAnimator?.cancel()
         loopAnimator = null
         super.onDetachedFromWindow()
+    }
+
+    private fun playRandomIdleGesture() {
+        gestureAnimator?.cancel()
+        val choices = arrayOf(
+            IdleGesture.LOOK_AROUND,
+            IdleGesture.WIGGLE,
+            IdleGesture.HAPPY_HOP,
+            IdleGesture.WAVE_PAW,
+            IdleGesture.COZY_STRETCH,
+        )
+        activeGesture = choices[Random.nextInt(choices.size)]
+        val dur = when (activeGesture) {
+            IdleGesture.LOOK_AROUND -> 1800L
+            IdleGesture.WAVE_PAW -> 1500L
+            IdleGesture.COZY_STRETCH -> 1500L
+            IdleGesture.HAPPY_HOP -> 1050L
+            IdleGesture.WIGGLE -> 950L
+            IdleGesture.NONE -> 0L
+        }
+        gestureAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = dur
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                gestureT = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (gestureAnimator === animation) {
+                        activeGesture = IdleGesture.NONE
+                        gestureT = 0f
+                        invalidate()
+                    }
+                }
+            })
+            start()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -465,18 +523,67 @@ class AvatarBubbleView(context: Context) : View(context) {
         var offX = 0f
         var offY = 0f
         var rot = 0f
-        var scale = 1f
+        var scaleX = 1f
+        var scaleY = 1f
         val twoPi = (2 * PI).toFloat()
+
+        // Gentle breathing + floating bob when idle or resting so the avatar feels alive
         when (state.reaction) {
-            "walking" -> offY = -dp(2.5f) * abs(sin(loopT * twoPi * 2f))
-            "driving" -> offX = dp(0.8f) * sin(loopT * twoPi * 10f)
+            "walking" -> offY = -dp(2.8f) * abs(sin(loopT * twoPi * 2f))
+            "driving" -> offX = dp(0.9f) * sin(loopT * twoPi * 10f)
             "buzzed" -> rot = 6f * sin(loopT * twoPi * 5f)
-            "sos" -> rot = 3f * sin(loopT * twoPi * 6f)
-            "sleepy" -> scale = 1f + 0.025f * sin(loopT * twoPi)
+            "sos" -> rot = 3.5f * sin(loopT * twoPi * 6f)
+            "sleepy" -> {
+                val breath = sin(loopT * twoPi)
+                scaleX = 1f + 0.028f * breath
+                scaleY = 1f - 0.02f * breath
+                offY = -dp(1.2f) * breath
+            }
+            else -> {
+                val breath = sin(loopT * twoPi)
+                offY = -dp(2.2f) * breath
+                rot = 2.4f * sin(loopT * twoPi * 0.5f)
+                scaleX = 1f - 0.016f * breath
+                scaleY = 1f + 0.022f * breath
+            }
         }
+
+        // Layer spontaneous idle gesture motion
+        if (tapElapsedMs < 0f && activeGesture != IdleGesture.NONE) {
+            val g = gestureT.coerceIn(0f, 1f)
+            val env = sin(g * PI.toFloat())
+            when (activeGesture) {
+                IdleGesture.LOOK_AROUND -> {
+                    rot += 6.5f * sin(g * twoPi) * env
+                }
+                IdleGesture.WIGGLE -> {
+                    rot += 11f * sin(g * twoPi * 3f) * env
+                    offY -= dp(1.5f) * env
+                }
+                IdleGesture.HAPPY_HOP -> {
+                    val hop = abs(sin(g * twoPi))
+                    offY -= dp(5.5f) * hop
+                    scaleY *= 1f + 0.08f * hop
+                    scaleX *= 1f - 0.05f * hop
+                }
+                IdleGesture.WAVE_PAW -> {
+                    rot += -5f * env
+                    offY -= dp(1.5f) * env
+                }
+                IdleGesture.COZY_STRETCH -> {
+                    scaleX *= 1f + 0.08f * env
+                    scaleY *= 1f - 0.06f * env
+                    offY += dp(1.5f) * env
+                }
+                IdleGesture.NONE -> Unit
+            }
+        }
+
         if (tapElapsedMs >= 0f) {
             val t = (tapElapsedMs / TAP_BOUNCE_MS).coerceIn(0f, 1f)
-            scale *= 1f + 0.2f * exp(-4.5f * t) * sin(twoPi * 2f * t)
+            val bounce = 1f + 0.2f * exp(-4.5f * t) * sin(twoPi * 2f * t)
+            scaleX *= bounce
+            scaleY *= bounce
             rot += 10f * exp(-4f * t) * sin(twoPi * 3f * t)
         }
 
@@ -485,8 +592,9 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(cx + offX, cy + offY)
         canvas.rotate(rot)
-        canvas.scale(scale, scale)
+        canvas.scale(scaleX, scaleY)
         drawAvatar(canvas, r)
+        drawIdlePawsAndSparkle(canvas, r)
         drawBadges(canvas, r)
         canvas.restore()
 
@@ -503,15 +611,13 @@ class AvatarBubbleView(context: Context) : View(context) {
         listener?.onBubbleLayoutChanged(this)
     }
 
-    private fun needsLoop(): Boolean =
-        state.reaction in LOOP_REACTIONS || state.isCharging ||
-            (state.batteryLevel != null && state.batteryLevel!! <= 15)
+    private fun needsLoop(): Boolean = true
 
     private fun updateReactionLoop() {
         val need = isAttachedToWindow && needsLoop()
         if (need && loopAnimator == null) {
             loopAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 1600L
+                duration = 2400L
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = LinearInterpolator()
                 addUpdateListener {
@@ -587,8 +693,54 @@ class AvatarBubbleView(context: Context) : View(context) {
         state.reaction == "buzzed" -> EyeStyle.EXCITED
         state.reaction == "sos" -> EyeStyle.WORRIED
         state.reaction == "low_battery" -> EyeStyle.TIRED
+        activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WAVE_PAW -> EyeStyle.HAPPY
+        activeGesture == IdleGesture.COZY_STRETCH -> EyeStyle.CLOSED
         blinking -> EyeStyle.BLINK
         else -> EyeStyle.NORMAL
+    }
+
+    private fun drawIdlePawsAndSparkle(canvas: Canvas, r: Float) {
+        val p = palette(state.animal)
+        val pawColor = p.fur
+        val pawOutline = stroke(darken(p.fur, 0.8f), dp(1.2f))
+        val pawR = dp(5.5f)
+        // Cute resting left paw on rim
+        oval(canvas, -r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, fill(pawColor))
+        oval(canvas, -r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, pawOutline)
+
+        if (activeGesture == IdleGesture.WAVE_PAW) {
+            val g = gestureT.coerceIn(0f, 1f)
+            val env = sin(g * PI.toFloat())
+            val waveAngle = -30f + 28f * sin(g * (2 * PI).toFloat() * 3f)
+            canvas.save()
+            canvas.translate(r * 0.72f, r * 0.2f - dp(4f) * env)
+            canvas.rotate(waveAngle)
+            oval(canvas, 0f, 0f, pawR * 1.15f, pawR * 0.9f, fill(pawColor))
+            oval(canvas, 0f, 0f, pawR * 1.15f, pawR * 0.9f, pawOutline)
+            // tiny pink paw pad
+            canvas.drawCircle(0f, dp(0.6f), dp(2.2f), fill(0xFFFFA8C5.toInt()))
+            canvas.restore()
+        } else {
+            oval(canvas, r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, fill(pawColor))
+            oval(canvas, r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, pawOutline)
+        }
+
+        // Cute floating sparkle or mini-heart during idle gestures
+        if (tapElapsedMs < 0f && (activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WIGGLE || activeGesture == IdleGesture.COZY_STRETCH)) {
+            val g = gestureT.coerceIn(0f, 1f)
+            val alpha = (sin(g * PI.toFloat()) * 235f).roundToInt().coerceIn(0, 255)
+            val sy = -r * 0.92f - dp(9f) * g
+            val sx = if (activeGesture == IdleGesture.WIGGLE) -r * 0.65f else r * 0.65f
+            if (activeGesture == IdleGesture.HAPPY_HOP) {
+                drawHeart(canvas, sx, sy, dp(8f), fill(0xFFFF8FAB.toInt()).apply { this.alpha = alpha })
+            } else {
+                textPaint.textSize = sp(11f)
+                textPaint.color = 0xFFFFB84D.toInt()
+                textPaint.alpha = alpha
+                canvas.drawText("✦", sx, sy, textPaint)
+                textPaint.alpha = 255
+            }
+        }
     }
 
     // ---------------------------------------------------------------- avatar
@@ -849,13 +1001,19 @@ class AvatarBubbleView(context: Context) : View(context) {
         val line = stroke(ink, e * 0.55f)
         when (style) {
             EyeStyle.NORMAL, EyeStyle.WORRIED -> {
+                val gazeX = if (activeGesture == IdleGesture.LOOK_AROUND) {
+                    e * 0.42f * sin(gestureT * (2 * PI).toFloat())
+                } else {
+                    0f
+                }
                 if (onDark) {
                     canvas.drawCircle(x, y, e, fill(Color.WHITE))
-                    canvas.drawCircle(x, y + e * 0.1f, e * 0.6f, fill(inkColor))
-                    canvas.drawCircle(x - e * 0.22f, y - e * 0.18f, e * 0.24f, fill(Color.WHITE))
+                    canvas.drawCircle(x + gazeX, y + e * 0.1f, e * 0.6f, fill(inkColor))
+                    canvas.drawCircle(x + gazeX - e * 0.22f, y - e * 0.18f, e * 0.24f, fill(Color.WHITE))
                 } else {
-                    canvas.drawCircle(x, y, e, fill(inkColor))
-                    canvas.drawCircle(x - e * 0.3f, y - e * 0.35f, e * 0.38f, fill(Color.WHITE))
+                    canvas.drawCircle(x + gazeX * 0.45f, y, e, fill(inkColor))
+                    canvas.drawCircle(x + gazeX * 0.75f - e * 0.3f, y - e * 0.35f, e * 0.38f, fill(Color.WHITE))
+                    canvas.drawCircle(x + gazeX * 0.55f + e * 0.28f, y + e * 0.28f, e * 0.18f, fill(Color.WHITE))
                 }
                 if (style == EyeStyle.WORRIED) {
                     val s = if (isLeft) 1f else -1f // inner end is toward the center

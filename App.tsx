@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -144,6 +152,213 @@ type RootStackParamList = {
 
 const Tab = createBottomTabNavigator<MainTabParamList>();
 const Stack = createNativeStackNavigator<RootStackParamList>();
+
+interface MainTabsContextValue {
+  dashboardTab: 'partner' | 'friends';
+  setDashboardTab: (tab: 'partner' | 'friends') => void;
+  mapFocusUserId: string | null;
+  setMapFocusUserId: (uid: string | null) => void;
+  profile: UserProfile;
+  connection: ConnectionStatus;
+  myLocation: LocationSnapshot | null;
+  partnerGroup: Group | null;
+  circleGroup: Group | null;
+  partnerPerson: DashboardPerson | null;
+  friendPeople: DashboardPerson[];
+  myPartnerStatus: UserStatus | null;
+  myFriendsStatus: UserStatus | null;
+  places: SavedPlace[];
+  activityFeed: ActivityFeedItem[];
+  lastNormalBuzzAtMs: number | null;
+  overlayPermissionGranted: boolean;
+  onSendBuzz: (
+    groupType: GroupType,
+    pattern: BuzzPattern,
+    target: 'circle' | string[],
+  ) => Promise<void>;
+  onSelectStatusPreset: (
+    groupType: GroupType,
+    preset: QuickStatusPreset,
+  ) => Promise<void>;
+  onSendCustomStatus: (
+    groupType: GroupType,
+    message: string,
+    emoji: string,
+  ) => Promise<void>;
+  onClearStatus: (groupType: GroupType) => Promise<void>;
+  onOpenDirections: (lat: number, lng: number) => void;
+  onOpenPairing: (tab: 'partner' | 'friends') => void;
+  onAddPlace: (payload: NewPlacePayload) => Promise<void>;
+  onTogglePlaceAlerts: (placeId: string, enabled: boolean) => Promise<void>;
+  onDeletePlace: (placeId: string) => Promise<void>;
+  onProfilePatch: (patch: Partial<UserProfile>) => Promise<void>;
+  onRequestOverlayPermission: () => void;
+  onUnpairPartner: () => Promise<void>;
+  onLeaveCircle: () => Promise<void>;
+}
+
+const MainTabsContext = createContext<MainTabsContextValue | null>(null);
+
+const DashboardTabRoute: React.FC<{ navigation: { navigate: (name: 'Map', params?: { focusUserId?: string }) => void } }> = ({ navigation }) => {
+  const ctx = useContext(MainTabsContext);
+  if (!ctx) return null;
+  return (
+    <DashboardScreen
+      initialTab={ctx.dashboardTab}
+      profile={ctx.profile}
+      connection={ctx.connection}
+      partner={ctx.partnerPerson}
+      friends={ctx.friendPeople}
+      circleName={ctx.circleGroup?.name}
+      myPartnerStatus={ctx.myPartnerStatus}
+      myFriendsStatus={ctx.myFriendsStatus}
+      activityFeed={ctx.activityFeed}
+      lastNormalBuzzAtMs={ctx.lastNormalBuzzAtMs}
+      onSendBuzz={ctx.onSendBuzz}
+      onSelectStatusPreset={ctx.onSelectStatusPreset}
+      onSendCustomStatus={ctx.onSendCustomStatus}
+      onClearStatus={ctx.onClearStatus}
+      onOpenDirections={(lat, lng) => ctx.onOpenDirections(lat, lng)}
+      onOpenMapForPerson={(uid) => {
+        ctx.setMapFocusUserId(uid);
+        navigation.navigate('Map', { focusUserId: uid });
+      }}
+      onOpenPairing={ctx.onOpenPairing}
+    />
+  );
+};
+
+const MapTabRoute: React.FC<{ navigation: { navigate: (name: 'Dashboard', params?: { tab?: 'partner' | 'friends' }) => void } }> = ({ navigation }) => {
+  const ctx = useContext(MainTabsContext);
+  if (!ctx) return null;
+  return (
+    <MapScreen
+      profile={ctx.profile}
+      myLocation={ctx.myLocation}
+      partner={ctx.partnerPerson}
+      friends={ctx.friendPeople}
+      savedPlaces={ctx.places}
+      focusUserId={ctx.mapFocusUserId}
+      onOpenDirections={(lat, lng) => ctx.onOpenDirections(lat, lng)}
+      onQuickBuzz={(groupType, uid) =>
+        void ctx.onSendBuzz(groupType, 'short', [uid])
+      }
+      onHoldOpenDashboard={(tab) => {
+        ctx.setDashboardTab(tab);
+        navigation.navigate('Dashboard', { tab });
+      }}
+    />
+  );
+};
+
+const PlacesTabRoute: React.FC = () => {
+  const ctx = useContext(MainTabsContext);
+  if (!ctx) return null;
+  return (
+    <PlacesScreen
+      places={ctx.places}
+      currentLocation={
+        ctx.myLocation
+          ? { lat: ctx.myLocation.lat, lng: ctx.myLocation.lng }
+          : null
+      }
+      onAddPlace={ctx.onAddPlace}
+      onTogglePlaceAlerts={ctx.onTogglePlaceAlerts}
+      onDeletePlace={ctx.onDeletePlace}
+    />
+  );
+};
+
+const SettingsTabRoute: React.FC = () => {
+  const ctx = useContext(MainTabsContext);
+  if (!ctx) return null;
+  return (
+    <SettingsScreen
+      profile={ctx.profile}
+      hasPartner={Boolean(ctx.partnerGroup)}
+      hasCircle={Boolean(ctx.circleGroup)}
+      partnerName={ctx.partnerPerson?.displayName ?? null}
+      circleName={ctx.circleGroup?.name ?? null}
+      overlayPermissionGranted={ctx.overlayPermissionGranted}
+      onToggleFloatingPartner={(enabled) =>
+        void ctx.onProfilePatch({ floatingPartnerEnabled: enabled })
+      }
+      onToggleFloatingFriends={(enabled) =>
+        void ctx.onProfilePatch({ floatingFriendsEnabled: enabled })
+      }
+      onToggleShareWithPartner={(enabled) =>
+        void ctx.onProfilePatch({ shareWithPartner: enabled })
+      }
+      onToggleShareWithFriends={(enabled) =>
+        void ctx.onProfilePatch({ shareWithFriends: enabled })
+      }
+      onChangePartnerAvatar={(avatar: AvatarConfig) =>
+        void ctx.onProfilePatch({ partnerAvatar: avatar })
+      }
+      onChangeFriendAvatar={(avatar: AvatarConfig) =>
+        void ctx.onProfilePatch({ friendAvatar: avatar })
+      }
+      onChangeDistanceUnit={(unit: DistanceUnit) =>
+        void ctx.onProfilePatch({ distanceUnit: unit })
+      }
+      onRequestOverlayPermission={ctx.onRequestOverlayPermission}
+      onOpenPairing={ctx.onOpenPairing}
+      onUnpairPartner={ctx.onUnpairPartner}
+      onLeaveCircle={ctx.onLeaveCircle}
+    />
+  );
+};
+
+const MainTabsHost: React.FC = React.memo(() => (
+  <Tab.Navigator
+    screenOptions={{
+      headerShown: false,
+      lazy: true,
+      tabBarActiveTintColor: cozyColors.text,
+      tabBarInactiveTintColor: cozyColors.textMuted,
+      tabBarStyle: {
+        backgroundColor: cozyColors.surface,
+        borderTopColor: cozyColors.border,
+        height: 64,
+        paddingBottom: 8,
+        paddingTop: 6,
+      },
+    }}
+  >
+    <Tab.Screen
+      name="Dashboard"
+      component={DashboardTabRoute}
+      options={{
+        tabBarLabel: 'Home',
+        tabBarIcon: () => <Text style={{ fontSize: 18 }}>🐾</Text>,
+      }}
+    />
+    <Tab.Screen
+      name="Map"
+      component={MapTabRoute}
+      options={{
+        tabBarLabel: 'Map',
+        tabBarIcon: () => <Text style={{ fontSize: 18 }}>🗺️</Text>,
+      }}
+    />
+    <Tab.Screen
+      name="Places"
+      component={PlacesTabRoute}
+      options={{
+        tabBarLabel: 'Places',
+        tabBarIcon: () => <Text style={{ fontSize: 18 }}>🏠</Text>,
+      }}
+    />
+    <Tab.Screen
+      name="Settings"
+      component={SettingsTabRoute}
+      options={{
+        tabBarLabel: 'Settings',
+        tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text>,
+      }}
+    />
+  </Tab.Navigator>
+));
 
 function deriveReaction(
   loc: LocationSnapshot | null | undefined,
@@ -863,202 +1078,114 @@ export default function App() {
     );
   }
 
-  const MainTabs = () => (
-    <Tab.Navigator
-      screenOptions={{
-        headerShown: false,
-        tabBarActiveTintColor: cozyColors.text,
-        tabBarInactiveTintColor: cozyColors.textMuted,
-        tabBarStyle: {
-          backgroundColor: cozyColors.surface,
-          borderTopColor: cozyColors.border,
-          height: 64,
-          paddingBottom: 8,
-          paddingTop: 6,
-        },
-      }}
-    >
-      <Tab.Screen
-        name="Dashboard"
-        options={{
-          tabBarLabel: 'Dashboard',
-          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🐾</Text>,
-        }}
-      >
-        {({ navigation }) => (
-          <DashboardScreen
-            initialTab={dashboardTab}
-            profile={profile}
-            connection={connection}
-            partner={partnerPerson}
-            friends={friendPeople}
-            circleName={circleGroup?.name}
-            myPartnerStatus={myPartnerStatus}
-            myFriendsStatus={myFriendsStatus}
-            activityFeed={activityFeed}
-            lastNormalBuzzAtMs={lastNormalBuzzAtMs}
-            onSendBuzz={handleSendBuzz}
-            onSelectStatusPreset={handleSelectStatusPreset}
-            onSendCustomStatus={handleSendCustomStatus}
-            onClearStatus={handleClearStatus}
-            onOpenDirections={(lat, lng) => handleOpenDirections(lat, lng)}
-            onOpenMapForPerson={(uid) => {
-              setMapFocusUserId(uid);
-              navigation.navigate('Map', { focusUserId: uid });
-            }}
-            onOpenPairing={(tab) => {
-              navRef.navigate('Pairing', { initialTab: tab });
-            }}
-          />
-        )}
-      </Tab.Screen>
-
-      <Tab.Screen
-        name="Map"
-        options={{
-          tabBarLabel: 'Live Map',
-          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🗺️</Text>,
-        }}
-      >
-        {({ navigation }) => (
-          <MapScreen
-            profile={profile}
-            myLocation={myLocation}
-            partner={partnerPerson}
-            friends={friendPeople}
-            savedPlaces={places}
-            focusUserId={mapFocusUserId}
-            onOpenDirections={(lat, lng) => handleOpenDirections(lat, lng)}
-            onQuickBuzz={(groupType, uid) =>
-              void handleSendBuzz(groupType, 'short', [uid])
-            }
-            onHoldOpenDashboard={(tab) => {
-              setDashboardTab(tab);
-              navigation.navigate('Dashboard', { tab });
-            }}
-          />
-        )}
-      </Tab.Screen>
-
-      <Tab.Screen
-        name="Places"
-        options={{
-          tabBarLabel: 'Places',
-          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🏠</Text>,
-        }}
-      >
-        {() => (
-          <PlacesScreen
-            places={places}
-            currentLocation={
-              myLocation
-                ? { lat: myLocation.lat, lng: myLocation.lng }
-                : null
-            }
-            onAddPlace={handleAddPlace}
-            onTogglePlaceAlerts={async (placeId, alertsEnabled) => {
-              const target = places.find((p) => p.id === placeId);
-              if (!target) return;
-              await updatePlace(target, { alertsEnabled });
-            }}
-            onDeletePlace={async (placeId) => {
-              const target = places.find((p) => p.id === placeId);
-              if (!target) return;
-              await deletePlace({ id: target.id, groupId: target.groupId });
-            }}
-          />
-        )}
-      </Tab.Screen>
-
-      <Tab.Screen
-        name="Settings"
-        options={{
-          tabBarLabel: 'Settings',
-          tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text>,
-        }}
-      >
-        {() => (
-          <SettingsScreen
-            profile={profile}
-            hasPartner={Boolean(partnerGroup)}
-            hasCircle={Boolean(circleGroup)}
-            partnerName={partnerPerson?.displayName ?? null}
-            circleName={circleGroup?.name ?? null}
-            overlayPermissionGranted={permissions.overlayGranted}
-            onToggleFloatingPartner={(enabled) =>
-              void handleProfilePatch({ floatingPartnerEnabled: enabled })
-            }
-            onToggleFloatingFriends={(enabled) =>
-              void handleProfilePatch({ floatingFriendsEnabled: enabled })
-            }
-            onToggleShareWithPartner={(enabled) =>
-              void handleProfilePatch({ shareWithPartner: enabled })
-            }
-            onToggleShareWithFriends={(enabled) =>
-              void handleProfilePatch({ shareWithFriends: enabled })
-            }
-            onChangePartnerAvatar={(avatar: AvatarConfig) =>
-              void handleProfilePatch({ partnerAvatar: avatar })
-            }
-            onChangeFriendAvatar={(avatar: AvatarConfig) =>
-              void handleProfilePatch({ friendAvatar: avatar })
-            }
-            onChangeDistanceUnit={(unit: DistanceUnit) =>
-              void handleProfilePatch({ distanceUnit: unit })
-            }
-            onRequestOverlayPermission={() => {
-              void FloatingAvatarBridge.requestOverlayPermission().then(
-                refreshPermissions,
-              );
-            }}
-            onOpenPairing={(tab) => {
-              navRef.navigate('Pairing', { initialTab: tab });
-            }}
-            onUnpairPartner={async () => {
-              if (!partnerGroup) return;
-              await leaveGroup(partnerGroup.id);
-              await refreshGroups();
-            }}
-            onLeaveCircle={async () => {
-              if (!circleGroup) return;
-              await leaveGroup(circleGroup.id);
-              await refreshGroups();
-            }}
-          />
-        )}
-      </Tab.Screen>
-    </Tab.Navigator>
+  const mainTabsCtxValue = useMemo<MainTabsContextValue>(
+    () => ({
+      dashboardTab,
+      setDashboardTab,
+      mapFocusUserId,
+      setMapFocusUserId,
+      profile,
+      connection,
+      myLocation,
+      partnerGroup,
+      circleGroup,
+      partnerPerson,
+      friendPeople,
+      myPartnerStatus,
+      myFriendsStatus,
+      places,
+      activityFeed,
+      lastNormalBuzzAtMs,
+      overlayPermissionGranted: permissions.overlayGranted,
+      onSendBuzz: handleSendBuzz,
+      onSelectStatusPreset: handleSelectStatusPreset,
+      onSendCustomStatus: handleSendCustomStatus,
+      onClearStatus: handleClearStatus,
+      onOpenDirections: handleOpenDirections,
+      onOpenPairing: (tab) => {
+        navRef.navigate('Pairing', { initialTab: tab });
+      },
+      onAddPlace: handleAddPlace,
+      onTogglePlaceAlerts: async (placeId, alertsEnabled) => {
+        const target = places.find((p) => p.id === placeId);
+        if (!target) return;
+        await updatePlace(target, { alertsEnabled });
+      },
+      onDeletePlace: async (placeId) => {
+        const target = places.find((p) => p.id === placeId);
+        if (!target) return;
+        await deletePlace({ id: target.id, groupId: target.groupId });
+      },
+      onProfilePatch: handleProfilePatch,
+      onRequestOverlayPermission: () => {
+        void FloatingAvatarBridge.requestOverlayPermission().then(
+          refreshPermissions,
+        );
+      },
+      onUnpairPartner: async () => {
+        if (!partnerGroup) return;
+        await leaveGroup(partnerGroup.id);
+        await refreshGroups();
+      },
+      onLeaveCircle: async () => {
+        if (!circleGroup) return;
+        await leaveGroup(circleGroup.id);
+        await refreshGroups();
+      },
+    }),
+    [
+      dashboardTab,
+      mapFocusUserId,
+      profile,
+      connection,
+      myLocation,
+      partnerGroup,
+      circleGroup,
+      partnerPerson,
+      friendPeople,
+      myPartnerStatus,
+      myFriendsStatus,
+      places,
+      activityFeed,
+      lastNormalBuzzAtMs,
+      permissions.overlayGranted,
+      navRef,
+      refreshPermissions,
+      refreshGroups,
+    ],
   );
 
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
         <StatusBar style="dark" />
-        <NavigationContainer ref={navRef}>
-          <Stack.Navigator screenOptions={{ headerShown: false }}>
-            <Stack.Screen name="MainTabs" component={MainTabs} />
-            <Stack.Screen
-              name="Pairing"
-              options={{ presentation: 'modal' }}
-            >
-              {({ route, navigation }) => (
-                <PairingScreen
-                  initialTab={route.params?.initialTab ?? 'partner'}
-                  partnerGroup={partnerGroup}
-                  partnerMemberName={partnerPerson?.displayName ?? null}
-                  circleGroup={circleGroup}
-                  circleMemberCount={circleMembers.length}
-                  activeInviteCode={activeInviteCode}
-                  isLoading={pairingBusy}
-                  errorMessage={pairingError}
-                  onGenerateInvite={handleGenerateInvite}
-                  onRedeemInvite={(code) => handleRedeemInvite(code)}
-                  onContinueToApp={() => navigation.goBack()}
-                />
-              )}
-            </Stack.Screen>
-          </Stack.Navigator>
-        </NavigationContainer>
+        <MainTabsContext.Provider value={mainTabsCtxValue}>
+          <NavigationContainer ref={navRef}>
+            <Stack.Navigator screenOptions={{ headerShown: false }}>
+              <Stack.Screen name="MainTabs" component={MainTabsHost} />
+              <Stack.Screen
+                name="Pairing"
+                options={{ presentation: 'modal' }}
+              >
+                {({ route, navigation }) => (
+                  <PairingScreen
+                    initialTab={route.params?.initialTab ?? 'partner'}
+                    partnerGroup={partnerGroup}
+                    partnerMemberName={partnerPerson?.displayName ?? null}
+                    circleGroup={circleGroup}
+                    circleMemberCount={circleMembers.length}
+                    activeInviteCode={activeInviteCode}
+                    isLoading={pairingBusy}
+                    errorMessage={pairingError}
+                    onGenerateInvite={handleGenerateInvite}
+                    onRedeemInvite={(code) => handleRedeemInvite(code)}
+                    onContinueToApp={() => navigation.goBack()}
+                  />
+                )}
+              </Stack.Screen>
+            </Stack.Navigator>
+          </NavigationContainer>
+        </MainTabsContext.Provider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
