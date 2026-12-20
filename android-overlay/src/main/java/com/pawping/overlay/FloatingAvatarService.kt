@@ -677,7 +677,7 @@ class FloatingAvatarService : Service() {
                         val nowHovering = applyDismissMagnet(h)
                         if (nowHovering != hovering) {
                             hovering = nowHovering
-                            dismissView?.hovered = nowHovering
+                            dismissView?.isTargetActive = nowHovering
                             if (nowHovering) h.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         }
                         applyLayout(h)
@@ -750,7 +750,7 @@ class FloatingAvatarService : Service() {
     }
 
     private fun onDragEnd(h: BubbleHolder, dropOnDismiss: Boolean) {
-        dismissView?.hovered = false
+        dismissView?.isTargetActive = false
         hideDismissZone()
         if (dropOnDismiss) {
             h.view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -860,7 +860,7 @@ class FloatingAvatarService : Service() {
                 invalidate()
             }
 
-        var hovered: Boolean = false
+        var isTargetActive: Boolean = false
             set(value) {
                 if (field == value) return
                 field = value
@@ -886,11 +886,11 @@ class FloatingAvatarService : Service() {
             val alpha = (a * 255).roundToInt()
 
             // soft glow
-            fillPaint.color = if (hovered) 0x55FF6B8B else 0x33000000
+            fillPaint.color = if (isTargetActive) 0x55FF6B8B else 0x33000000
             fillPaint.alpha = (Color.alpha(fillPaint.color) * a).roundToInt()
             canvas.drawCircle(cx, cy, r + 8f * density, fillPaint)
 
-            fillPaint.color = if (hovered) 0xFFFF6B8B.toInt() else 0xE63A2E39.toInt()
+            fillPaint.color = if (isTargetActive) 0xFFFF6B8B.toInt() else 0xE63A2E39.toInt()
             fillPaint.alpha = (Color.alpha(fillPaint.color) * a).roundToInt()
             canvas.drawCircle(cx, cy, r, fillPaint)
 
