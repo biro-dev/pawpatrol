@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
@@ -112,7 +113,7 @@ export function vibratePattern(pattern: BuzzPattern | number[]): void {
 
 /** Play the buzz on-device: waveform vibration + a matching haptic. */
 export async function playBuzzFeedback(pattern: BuzzPattern): Promise<void> {
-  vibratePattern(pattern);
+  vibratePattern(BUZZ_PATTERNS[pattern].vibrationMs);
   try {
     if (pattern === 'sos') await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     else if (pattern === 'heartbeat') await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -197,7 +198,10 @@ export async function registerForPushNotifications(): Promise<string | null> {
   await configureNotifications();
   if (!(await requestNotificationPermission())) return null;
   try {
-    const projectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
+    const projectId =
+      Constants?.expoConfig?.extra?.eas?.projectId ??
+      Constants?.easConfig?.projectId ??
+      process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
     const tokenResponse = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
     await savePushToken(tokenResponse.data);
     return tokenResponse.data;

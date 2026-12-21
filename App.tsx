@@ -9,7 +9,9 @@ import React, {
 } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Linking,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -102,6 +104,7 @@ import {
 } from './src/services/batteryService';
 import {
   addBuzzNotificationListeners,
+  BUZZ_PATTERNS,
   configureNotifications,
   registerForPushNotifications,
   sendBuzz,
@@ -124,6 +127,7 @@ import {
 } from './src/services/offlineQueueService';
 import {
   addBubbleDismissListener,
+  addFloatingAvatarListener,
   FloatingAvatarBridge,
 } from './src/native/FloatingAvatarBridge';
 
@@ -174,11 +178,13 @@ interface MainTabsContextValue {
   activityFeed: ActivityFeedItem[];
   lastNormalBuzzAtMs: number | null;
   overlayPermissionGranted: boolean;
+  batteryOptimizationIgnored: boolean;
   onSendBuzz: (
     groupType: GroupType,
     pattern: BuzzPattern,
     target: 'circle' | string[],
   ) => Promise<void>;
+  onAvatarTap: (groupType: GroupType, userId: string) => void;
   onSelectStatusPreset: (
     groupType: GroupType,
     preset: QuickStatusPreset,
@@ -196,6 +202,7 @@ interface MainTabsContextValue {
   onDeletePlace: (placeId: string) => Promise<void>;
   onProfilePatch: (patch: Partial<UserProfile>) => Promise<void>;
   onRequestOverlayPermission: () => void;
+  onRequestBatteryOptimization: () => void;
   onUnpairPartner: () => Promise<void>;
   onLeaveCircle: () => Promise<void>;
 }
@@ -227,6 +234,7 @@ const DashboardTabRoute: React.FC<{ navigation: { navigate: (name: 'Map', params
         navigation.navigate('Map', { focusUserId: uid });
       }}
       onOpenPairing={ctx.onOpenPairing}
+      onAvatarTap={ctx.onAvatarTap}
     />
   );
 };
@@ -283,6 +291,7 @@ const SettingsTabRoute: React.FC = () => {
       partnerName={ctx.partnerPerson?.displayName ?? null}
       circleName={ctx.circleGroup?.name ?? null}
       overlayPermissionGranted={ctx.overlayPermissionGranted}
+      batteryOptimizationIgnored={ctx.batteryOptimizationIgnored}
       onToggleFloatingPartner={(enabled) =>
         void ctx.onProfilePatch({ floatingPartnerEnabled: enabled })
       }
@@ -305,6 +314,7 @@ const SettingsTabRoute: React.FC = () => {
         void ctx.onProfilePatch({ distanceUnit: unit })
       }
       onRequestOverlayPermission={ctx.onRequestOverlayPermission}
+      onRequestBatteryOptimization={ctx.onRequestBatteryOptimization}
       onOpenPairing={ctx.onOpenPairing}
       onUnpairPartner={ctx.onUnpairPartner}
       onLeaveCircle={ctx.onLeaveCircle}
@@ -455,6 +465,8 @@ export default function App() {
     notificationsGranted: false,
     overlayGranted: false,
   });
+  const [batteryOptIgnored, setBatteryOptIgnored] = useState(false);
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
 
   const [connection, setConnection] = useState<ConnectionStatus>(
     getConnectionStatus(),
@@ -505,24 +517,37 @@ export default function App() {
     ]);
     setPartnerMembers(pm);
     setCircleMembers(cm);
+    setGroupsLoaded(true);
   }, []);
 
   const refreshPermissions = useCallback(async () => {
     try {
-      const [loc, notif, overlay] = await Promise.all([
+      const [loc, notif, overlay, batteryIgnored] = await Promise.all([
         Location.getForegroundPermissionsAsync(),
         Notifications.getPermissionsAsync(),
         FloatingAvatarBridge.hasOverlayPermission(),
+        FloatingAvatarBridge.isIgnoringBatteryOptimizations(),
       ]);
       setPermissions({
         locationGranted: loc.status === 'granted',
         notificationsGranted: notif.status === 'granted',
         overlayGranted: overlay,
       });
+      setBatteryOptIgnored(batteryIgnored);
     } catch {
       // Non-fatal in non-native environments
     }
   }, []);
+
+  // Re-check overlay & battery permissions whenever app returns to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void refreshPermissions();
+      }
+    });
+    return () => sub.remove();
+  }, [refreshPermissions]);
 
   // Bootstrap auth, offline queue, notifications, and deep links
   useEffect(() => {
@@ -753,6 +778,11 @@ export default function App() {
             bubble.text,
             5000,
           );
+          if (Platform.OS === 'android') {
+            void FloatingAvatarBridge.triggerBackgroundVibration(
+              BUZZ_PATTERNS[buzz.pattern].vibrationMs,
+            );
+          }
           setActivityFeed((prev) => [
             {
               id: buzz.id,
@@ -916,16 +946,14 @@ export default function App() {
 
   // Sync dual Android floating bubbles whenever profile or live partner/friend data changes
   useEffect(() => {
-    if (!profile) return;
-    const partnerVisible = Boolean(
-      profile.floatingPartnerEnabled && partnerPerson,
-    );
+    if (!profile || !groupsLoaded) return;
+    const partnerVisible = Boolean(profile.floatingPartnerEnabled);
     void FloatingAvatarBridge.updateBubble({
       bubbleType: 'partner',
       visible: partnerVisible,
       animal: partnerPerson?.animal ?? profile.partnerAvatar.animal,
       accentColor: partnerPerson?.color ?? profile.partnerAvatar.color,
-      label: partnerPerson?.displayName ?? 'Partner',
+      label: partnerPerson?.displayName ?? profile.displayName ?? 'Partner',
       batteryLevel: partnerPerson?.location?.batteryLevel ?? null,
       isCharging: partnerPerson?.location?.isCharging ?? false,
       moodEmoji: partnerPerson?.status?.emoji ?? null,
@@ -950,7 +978,7 @@ export default function App() {
       reaction: leadFriend?.reaction ?? 'idle',
       speechText: leadFriend?.speechBubble?.text ?? null,
     });
-  }, [profile, partnerPerson, friendPeople, circleGroup?.name]);
+  }, [profile, groupsLoaded, partnerPerson, friendPeople, circleGroup?.name]);
 
   // Handlers
   const handleCompleteOnboarding = async (result: OnboardingResult) => {
@@ -1005,27 +1033,47 @@ export default function App() {
     }
   };
 
-  const handleSendBuzz = async (
-    groupType: GroupType,
-    pattern: BuzzPattern,
-    target: 'circle' | string[],
-  ) => {
-    const group = groupType === 'partner' ? partnerGroup : circleGroup;
-    if (!group) return;
-    const toUserIds =
-      target === 'circle'
-        ? friendPeople.map((f) => f.userId)
-        : target.length > 0
-          ? target
-          : partnerPerson
-            ? [partnerPerson.userId]
-            : [];
-    if (toUserIds.length === 0) return;
-    await sendBuzz({ groupId: group.id, toUserIds, pattern });
-    if (pattern !== 'sos') {
-      setLastNormalBuzzAtMs(Date.now());
-    }
-  };
+  const handleSendBuzz = useCallback(
+    async (
+      groupType: GroupType,
+      pattern: BuzzPattern,
+      target: 'circle' | string[],
+    ) => {
+      const group = groupType === 'partner' ? partnerGroup : circleGroup;
+      if (!group) return;
+      const toUserIds =
+        target === 'circle'
+          ? friendPeople.map((f) => f.userId)
+          : target.length > 0
+            ? target
+            : partnerPerson
+              ? [partnerPerson.userId]
+              : [];
+      if (toUserIds.length === 0) return;
+      await sendBuzz({ groupId: group.id, toUserIds, pattern });
+      if (pattern !== 'sos') {
+        setLastNormalBuzzAtMs(Date.now());
+      }
+    },
+    [partnerGroup, circleGroup, friendPeople, partnerPerson],
+  );
+
+  // Listen for native floating bubble taps to send a quick short buzz
+  useEffect(() => {
+    return addFloatingAvatarListener((ev) => {
+      if (ev.event === 'tap') {
+        const target: 'circle' | string[] =
+          ev.bubbleType === 'circle'
+            ? 'circle'
+            : partnerPerson
+              ? [partnerPerson.userId]
+              : [];
+        void handleSendBuzz(ev.bubbleType, 'short', target).catch(() => {
+          // Ignore BuzzCooldownError / unpaired errors on rapid playful taps
+        });
+      }
+    });
+  }, [handleSendBuzz, partnerPerson]);
 
   const handleSelectStatusPreset = async (
     groupType: GroupType,
@@ -1118,7 +1166,13 @@ export default function App() {
       activityFeed,
       lastNormalBuzzAtMs,
       overlayPermissionGranted: permissions.overlayGranted,
+      batteryOptimizationIgnored: batteryOptIgnored,
       onSendBuzz: handleSendBuzz,
+      onAvatarTap: (groupType, userId) => {
+        void handleSendBuzz(groupType, 'short', [userId]).catch(() => {
+          // Ignore BuzzCooldownError / non-fatal errors on rapid avatar taps
+        });
+      },
       onSelectStatusPreset: handleSelectStatusPreset,
       onSendCustomStatus: handleSendCustomStatus,
       onClearStatus: handleClearStatus,
@@ -1140,6 +1194,11 @@ export default function App() {
       onProfilePatch: handleProfilePatch,
       onRequestOverlayPermission: () => {
         void FloatingAvatarBridge.requestOverlayPermission().then(
+          refreshPermissions,
+        );
+      },
+      onRequestBatteryOptimization: () => {
+        void FloatingAvatarBridge.requestIgnoreBatteryOptimizations().then(
           refreshPermissions,
         );
       },
@@ -1170,6 +1229,8 @@ export default function App() {
     activityFeed,
     lastNormalBuzzAtMs,
     permissions.overlayGranted,
+    batteryOptIgnored,
+    handleSendBuzz,
     navRef,
     refreshPermissions,
     refreshGroups,

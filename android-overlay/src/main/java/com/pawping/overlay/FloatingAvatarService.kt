@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -72,6 +73,7 @@ class FloatingAvatarService : Service() {
         const val ACTION_UPDATE = "com.pawping.overlay.action.UPDATE"
         const val ACTION_SPEECH = "com.pawping.overlay.action.SPEECH"
         const val ACTION_VIBRATE = "com.pawping.overlay.action.VIBRATE"
+        const val ACTION_RESTORE = "com.pawping.overlay.action.RESTORE"
         const val ACTION_STOP = "com.pawping.overlay.action.STOP"
 
         const val EXTRA_STATE_JSON = "stateJson"
@@ -84,6 +86,7 @@ class FloatingAvatarService : Service() {
         const val CHANNEL_ID = "pawping_floating_avatars"
         const val CHANNEL_NAME = "PawPing Floating Avatars"
         private const val NOTIFICATION_ID = 0x9A71
+        private const val RESTART_REQUEST_CODE = 0x9A72
 
         const val EVENT_TAP = "tap"
         const val EVENT_LONG_PRESS = "longPress"
@@ -146,6 +149,20 @@ class FloatingAvatarService : Service() {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("${state.bubbleType}_state", state.toJson(includeSpeech = false))
                 .apply()
+        }
+
+        /** Returns true if at least one persisted bubble (`partner` or `circle`) is marked visible. */
+        fun hasVisiblePersistedBubble(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            for (type in TYPES) {
+                val json = prefs.getString("${type}_state", null) ?: continue
+                try {
+                    if (BubbleState.fromJson(json).visible) return true
+                } catch (e: JSONException) {
+                    Log.w(TAG, "Ignoring malformed persisted state for $type", e)
+                }
+            }
+            return false
         }
 
         /** Marks every persisted bubble as hidden (used by stopAllBubbles / notification "Hide"). */
@@ -225,6 +242,32 @@ class FloatingAvatarService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!hasVisiblePersistedBubble(this) || !Settings.canDrawOverlays(this)) return
+        try {
+            val restartIntent = Intent(applicationContext, FloatingAvatarService::class.java)
+                .setAction(ACTION_RESTORE)
+            val immutable = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+            val flags = PendingIntent.FLAG_ONE_SHOT or immutable
+            val pi = if (Build.VERSION.SDK_INT >= 26) {
+                PendingIntent.getForegroundService(applicationContext, RESTART_REQUEST_CODE, restartIntent, flags)
+            } else {
+                PendingIntent.getService(applicationContext, RESTART_REQUEST_CODE, restartIntent, flags)
+            }
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            alarmManager?.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 300L,
+                pi,
+            )
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Unable to schedule overlay restart after task removal", e)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to schedule overlay restart after task removal", e)
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         handler.post { holders.values.forEach { snapToEdge(it, animate = false) } }
@@ -270,6 +313,8 @@ class FloatingAvatarService : Service() {
             }
 
             ACTION_VIBRATE -> intent.getLongArrayExtra(EXTRA_PATTERN)?.let { vibratePattern(this, it) }
+
+            ACTION_RESTORE -> restorePersistedBubbles()
 
             ACTION_STOP -> {
                 stopAll(fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false))
@@ -687,19 +732,30 @@ class FloatingAvatarService : Service() {
 
                 MotionEvent.ACTION_UP -> {
                     v.removeCallbacks(longPress)
-                    if (ignoreGesture) return@setOnTouchListener true
+                    if (ignoreGesture) {
+                        h.view.isDragging = false
+                        return@setOnTouchListener true
+                    }
                     val elapsed = SystemClock.uptimeMillis() - downTime
                     when {
-                        longPressFired -> Unit
+                        longPressFired -> h.view.isDragging = false
                         dragging -> onDragEnd(h, dropOnDismiss = hovering)
-                        elapsed < TAP_MAX_MS -> onTap(h)
+                        elapsed < TAP_MAX_MS -> {
+                            h.view.isDragging = false
+                            onTap(h)
+                        }
+                        else -> h.view.isDragging = false
                     }
                     true
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(longPress)
-                    if (dragging && !ignoreGesture) onDragEnd(h, dropOnDismiss = false)
+                    if (dragging && !ignoreGesture) {
+                        onDragEnd(h, dropOnDismiss = false)
+                    } else {
+                        h.view.isDragging = false
+                    }
                     true
                 }
 
@@ -741,6 +797,7 @@ class FloatingAvatarService : Service() {
     }
 
     private fun onDragStart(h: BubbleHolder) {
+        h.view.isDragging = true
         h.view.clearSpeechNow()
         val loc = IntArray(2)
         h.view.getLocationOnScreen(loc)
@@ -750,6 +807,7 @@ class FloatingAvatarService : Service() {
     }
 
     private fun onDragEnd(h: BubbleHolder, dropOnDismiss: Boolean) {
+        h.view.isDragging = false
         dismissView?.isTargetActive = false
         hideDismissZone()
         if (dropOnDismiss) {

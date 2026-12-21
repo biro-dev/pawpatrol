@@ -11,7 +11,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -102,7 +101,9 @@ data class BubbleState(
 }
 
 /**
- * A cute pastel animal avatar bubble drawn entirely with Canvas vector shapes.
+ * A cute full-body seated chibi animal companion drawn entirely with Canvas vector shapes
+ * (no rigid circular chat-head frame). Sits neatly wherever the user places it, with lively
+ * in-place idle animations and playfully dangling legs while being dragged.
  *
  * Layout (in view coordinates):
  * ```
@@ -111,14 +112,11 @@ data class BubbleState(
  *  │          \/              │
  *  │  ┌─────────────┐         │
  *  │  │ hearts room │         │  <- "avatar box" (fixed size: boxWidth x boxHeight)
- *  │  │   (avatar)  │         │
- *  │  │  [⚡ 82%]   │         │
+ *  │  │  chibi pet  │         │
+ *  │  │  [😊 ⚡82%] │         │
  *  │  └─────────────┘         │
  *  └──────────────────────────┘
  * ```
- * The avatar box hugs the left edge when docked left and the right edge when docked right,
- * so the speech bubble always grows toward the middle of the screen.
- * The hosting service keeps the box anchored on screen and resizes the window via [Listener].
  */
 class AvatarBubbleView(context: Context) : View(context) {
 
@@ -158,25 +156,34 @@ class AvatarBubbleView(context: Context) : View(context) {
             }
         }
 
+    /** When true (user is dragging the pet), the chibi's legs dangle and sway playfully. */
+    var isDragging: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     // ---------------------------------------------------------------- geometry
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
     private fun sp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    private val avatarDiameter = dp(56f)
-    private val ringWidth = dp(3.5f)
-    private val boxPad = dp(12f)
+    /** Base unit for chibi proportions (~28dp). */
+    private val petUnit = dp(28f)
+    private val boxPadH = dp(16f)
     private val heartsHeadroom = dp(20f)
 
-    /** Fixed size of the avatar box (avatar + ring + badges + floating-hearts headroom). */
-    val boxWidth: Int = ceil(avatarDiameter + boxPad * 2).toInt()
-    val boxHeight: Int = ceil(avatarDiameter + boxPad * 2 + heartsHeadroom).toInt()
+    /** Fixed size of the avatar box (chibi pet + ears/tail room + micro-pill + hearts headroom). */
+    val boxWidth: Int = ceil(petUnit * 2f + boxPadH * 2f).toInt()
+    val boxHeight: Int = ceil(dp(106f)).toInt()
 
-    /** Avatar center relative to the avatar box origin. */
+    /** Character visual center relative to the avatar box origin. */
     val avatarCenterInBoxX: Float get() = boxWidth / 2f
-    val avatarCenterInBoxY: Float get() = heartsHeadroom + boxPad + avatarDiameter / 2f
-    val avatarRadius: Float get() = avatarDiameter / 2f
+    val avatarCenterInBoxY: Float get() = heartsHeadroom + dp(34f)
+    val avatarRadius: Float get() = petUnit
 
     // ---------------------------------------------------------------- speech bubble
     private val speechTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -189,7 +196,7 @@ class AvatarBubbleView(context: Context) : View(context) {
     private val speechPadV = dp(8f)
     private val speechTail = dp(8f)
     private val speechCorner = dp(14f)
-    private val overlapAbove = heartsHeadroom + boxPad - ringWidth / 2f - dp(5f)
+    private val overlapAbove = dp(18f)
     private val overlapBelow = dp(2f)
 
     private var speechLayout: StaticLayout? = null
@@ -208,7 +215,12 @@ class AvatarBubbleView(context: Context) : View(context) {
     private var tapAnimator: ValueAnimator? = null
     private var tapElapsedMs = -1f
     private val hearts = mutableListOf<Heart>()
-    private val heartColors = intArrayOf(0xFFFF7EA6.toInt(), 0xFFFFA8C5.toInt(), 0xFFFF92B5.toInt(), 0xFFFFC1D6.toInt())
+    private val heartColors = intArrayOf(
+        0xFFFF7EA6.toInt(),
+        0xFFFF9EBB.toInt(),
+        0xFFFF8CB0.toInt(),
+        0xFFFFC1D6.toInt(),
+    )
 
     private var loopAnimator: ValueAnimator? = null
     private var loopT = 0f
@@ -218,10 +230,10 @@ class AvatarBubbleView(context: Context) : View(context) {
     private var gestureAnimator: ValueAnimator? = null
     private val scheduleGestureRunnable: Runnable = object : Runnable {
         override fun run() {
-            if (isAttachedToWindow && tapElapsedMs < 0f && state.reaction != "sos") {
+            if (isAttachedToWindow && tapElapsedMs < 0f && !isDragging && state.reaction != "sos") {
                 playRandomIdleGesture()
             }
-            postDelayed(this, 3600L + Random.nextLong(3000L))
+            postDelayed(this, 3500L + Random.nextLong(3000L))
         }
     }
 
@@ -255,20 +267,16 @@ class AvatarBubbleView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val tmpRect = RectF()
+    private val tmpRect2 = RectF()
     private val tmpPath = Path()
-    private val headClip = Path()
 
-    private val partnerRing = 0xFFFFA8C5.toInt()
-    private val circleRingMint = 0xFF8FE3C8.toInt()
-    private val circleRingSky = 0xFF9FD3FF.toInt()
+    private val partnerAccent = 0xFFFF9EBB.toInt()
+    private val circleAccentMint = 0xFF7ED9C3.toInt()
+    private val circleAccentSky = 0xFF9FD3FF.toInt()
     private val sosRed = 0xFFFF6B6B.toInt()
     private val inkColor = 0xFF3A2E39.toInt()
-    private val blushColor = 0x66FF8FAB
-    private val circleGradient = SweepGradient(
-        0f, 0f,
-        intArrayOf(circleRingMint, circleRingSky, 0xFFB8F0DC.toInt(), circleRingSky, circleRingMint),
-        null,
-    )
+    private val blushColor = 0x70FF8FAB
+    private val pawPadPink = 0xFFFFA8C5.toInt()
 
     init {
         isHapticFeedbackEnabled = true
@@ -281,7 +289,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         val old = state
         state = newState
         val name = newState.label.ifBlank { if (newState.isCircle) "Friend Circle" else "Partner" }
-        contentDescription = "$name floating ${newState.animal} avatar" +
+        contentDescription = "$name floating ${newState.animal} companion" +
             (newState.batteryLevel?.let { ", battery $it percent" } ?: "")
         if (old.reaction != newState.reaction) {
             when (newState.reaction) {
@@ -293,19 +301,19 @@ class AvatarBubbleView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Ring color for the current bubble type (used by the dismiss zone / speech border too). */
-    fun ringColor(): Int = if (state.isCircle) circleRingMint else partnerRing
+    /** Accent color for the current bubble type (used by scarf, speech border, and dismiss zone). */
+    fun ringColor(): Int = if (state.isCircle) circleAccentMint else partnerAccent
 
-    /** Spring bounce + wiggle (+ floating hearts). */
+    /** Joyful spring jump + wiggle (+ floating pastel hearts). */
     fun playTapAnimation(withHearts: Boolean = true) {
         tapAnimator?.cancel()
         hearts.clear()
         if (withHearts) {
             repeat(4) { i ->
                 hearts += Heart(
-                    dx = (Random.nextFloat() - 0.5f) * avatarDiameter * 0.8f,
+                    dx = (Random.nextFloat() - 0.5f) * petUnit * 1.5f,
                     delayMs = i * 110f + Random.nextFloat() * 60f,
-                    size = dp(7f + Random.nextFloat() * 4f),
+                    size = dp(7.5f + Random.nextFloat() * 4f),
                     drift = (Random.nextFloat() - 0.5f) * dp(14f),
                     color = heartColors[i % heartColors.size],
                 )
@@ -332,7 +340,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
-    /** Shows a cute rounded speech bubble attached to the avatar; auto hides after [durationMs]. */
+    /** Shows a cute rounded speech bubble attached to the chibi; auto hides after [durationMs]. */
     fun showSpeech(text: String, durationMs: Long) {
         val clean = text.trim().take(MAX_SPEECH_CHARS)
         if (clean.isEmpty()) {
@@ -435,13 +443,12 @@ class AvatarBubbleView(context: Context) : View(context) {
         return speechRect.contains(x, y)
     }
 
-    /** True when (x, y) in view coordinates is on/near the avatar circle. */
+    /** True when (x, y) in view coordinates is on/near the chibi companion. */
     fun isPointOnAvatar(x: Float, y: Float): Boolean {
         val c = avatarCenterInView()
-        val dx = x - c.x
-        val dy = y - c.y
-        val r = avatarRadius + boxPad
-        return dx * dx + dy * dy <= r * r
+        val dx = (x - c.x) / (petUnit + dp(12f))
+        val dy = (y - (c.y + dp(3f))) / (petUnit + dp(16f))
+        return dx * dx + dy * dy <= 1f
     }
 
     // ================================================================= View overrides
@@ -485,8 +492,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         )
         activeGesture = choices[Random.nextInt(choices.size)]
         val dur = when (activeGesture) {
-            IdleGesture.LOOK_AROUND -> 1800L
-            IdleGesture.WAVE_PAW -> 1500L
+            IdleGesture.LOOK_AROUND -> 1850L
+            IdleGesture.WAVE_PAW -> 1550L
             IdleGesture.COZY_STRETCH -> 1500L
             IdleGesture.HAPPY_HOP -> 1050L
             IdleGesture.WIGGLE -> 950L
@@ -518,89 +525,150 @@ class AvatarBubbleView(context: Context) : View(context) {
         val by = boxTopInView.toFloat()
         val cx = bx + avatarCenterInBoxX
         val cy = by + avatarCenterInBoxY
-        val r = avatarRadius
+        val u = petUnit
+        val twoPi = (2 * PI).toFloat()
 
         var offX = 0f
         var offY = 0f
         var rot = 0f
         var scaleX = 1f
         var scaleY = 1f
-        val twoPi = (2 * PI).toFloat()
+        var headTilt = 0f
+        var earBob = sin(loopT * twoPi) * 3.2f
+        var tailWag = sin(loopT * twoPi * 2f) * 14f
 
-        // Gentle breathing + floating bob when idle or resting so the avatar feels alive
-        when (state.reaction) {
-            "walking" -> offY = -dp(2.8f) * abs(sin(loopT * twoPi * 2f))
-            "driving" -> offX = dp(0.9f) * sin(loopT * twoPi * 10f)
-            "buzzed" -> rot = 6f * sin(loopT * twoPi * 5f)
-            "sos" -> rot = 3.5f * sin(loopT * twoPi * 6f)
-            "sleepy" -> {
-                val breath = sin(loopT * twoPi)
-                scaleX = 1f + 0.028f * breath
-                scaleY = 1f - 0.02f * breath
-                offY = -dp(1.2f) * breath
-            }
-            else -> {
-                val breath = sin(loopT * twoPi)
-                offY = -dp(2.2f) * breath
-                rot = 2.4f * sin(loopT * twoPi * 0.5f)
-                scaleX = 1f - 0.016f * breath
-                scaleY = 1f + 0.022f * breath
+        // Base breathing & reaction motion (in-place, no roaming)
+        if (isDragging) {
+            // Gently lifted & playfully swaying while held by the user
+            val sway = sin(loopT * twoPi * 2f)
+            offY = -dp(3.5f)
+            rot = 6.5f * sway
+            headTilt = -3.5f * sway
+            tailWag = sin(loopT * twoPi * 4f) * 20f
+            earBob = sin(loopT * twoPi * 2f) * 5.5f
+        } else {
+            when (state.reaction) {
+                "walking" -> {
+                    val step = abs(sin(loopT * twoPi * 2f))
+                    offY = -dp(3.2f) * step
+                    rot = 3.5f * sin(loopT * twoPi * 2f)
+                    tailWag = sin(loopT * twoPi * 3f) * 18f
+                }
+                "driving" -> {
+                    offX = dp(0.9f) * sin(loopT * twoPi * 10f)
+                    offY = -dp(0.6f) * abs(sin(loopT * twoPi * 6f))
+                }
+                "buzzed" -> {
+                    rot = 6.5f * sin(loopT * twoPi * 5f)
+                    tailWag = sin(loopT * twoPi * 5f) * 24f
+                }
+                "sos" -> {
+                    rot = 4f * sin(loopT * twoPi * 6f)
+                    offY = -dp(1.2f) * abs(sin(loopT * twoPi * 6f))
+                }
+                "sleepy" -> {
+                    val breath = sin(loopT * twoPi)
+                    scaleX = 1f + 0.036f * breath
+                    scaleY = 1f - 0.032f * breath
+                    offY = dp(1.1f) * breath
+                    headTilt = 4f + 2.5f * breath
+                    tailWag = sin(loopT * twoPi) * 5f
+                }
+                else -> {
+                    val breath = sin(loopT * twoPi)
+                    scaleX = 1f + 0.025f * breath
+                    scaleY = 1f - 0.024f * breath
+                    offY = dp(0.8f) * breath
+                    headTilt = 2.2f * sin(loopT * twoPi * 0.5f)
+                }
             }
         }
 
-        // Layer spontaneous idle gesture motion
-        if (tapElapsedMs < 0f && activeGesture != IdleGesture.NONE) {
+        // Layer spontaneous idle gestures (only when seated and not tapping)
+        if (!isDragging && tapElapsedMs < 0f && activeGesture != IdleGesture.NONE) {
             val g = gestureT.coerceIn(0f, 1f)
             val env = sin(g * PI.toFloat())
             when (activeGesture) {
                 IdleGesture.LOOK_AROUND -> {
-                    rot += 6.5f * sin(g * twoPi) * env
+                    headTilt += 9f * sin(g * twoPi) * env
                 }
                 IdleGesture.WIGGLE -> {
-                    rot += 11f * sin(g * twoPi * 3f) * env
+                    val shake = sin(g * twoPi * 3f) * env
+                    rot += 8f * shake
+                    headTilt += 7f * shake
+                    earBob += 10f * shake
+                    tailWag += 20f * shake
                     offY -= dp(1.5f) * env
                 }
                 IdleGesture.HAPPY_HOP -> {
                     val hop = abs(sin(g * twoPi))
-                    offY -= dp(5.5f) * hop
-                    scaleY *= 1f + 0.08f * hop
-                    scaleX *= 1f - 0.05f * hop
+                    offY -= dp(8.5f) * hop
+                    scaleY *= 1f + 0.09f * hop
+                    scaleX *= 1f - 0.06f * hop
+                    earBob += 8f * hop
+                    tailWag += 22f * sin(g * twoPi * 2f)
                 }
                 IdleGesture.WAVE_PAW -> {
-                    rot += -5f * env
-                    offY -= dp(1.5f) * env
+                    rot += -4.5f * env
+                    headTilt += -4f * env
+                    offY -= dp(1.2f) * env
+                    tailWag += 16f * sin(g * twoPi * 2f) * env
                 }
                 IdleGesture.COZY_STRETCH -> {
-                    scaleX *= 1f + 0.08f * env
-                    scaleY *= 1f - 0.06f * env
-                    offY += dp(1.5f) * env
+                    scaleX *= 1f + 0.11f * env
+                    scaleY *= 1f - 0.08f * env
+                    offY += dp(2.2f) * env
+                    headTilt += 5f * env
                 }
                 IdleGesture.NONE -> Unit
             }
         }
 
+        // Joyful spring jump + wiggle on tap
         if (tapElapsedMs >= 0f) {
             val t = (tapElapsedMs / TAP_BOUNCE_MS).coerceIn(0f, 1f)
-            val bounce = 1f + 0.2f * exp(-4.5f * t) * sin(twoPi * 2f * t)
-            scaleX *= bounce
+            val jump = sin(t * PI.toFloat()) * exp(-1.6f * t)
+            val bounce = 1f + 0.18f * exp(-4.2f * t) * sin(twoPi * 2f * t)
+            offY -= dp(12f) * jump
+            scaleX *= 1f / bounce * 0.35f + bounce * 0.65f
             scaleY *= bounce
-            rot += 10f * exp(-4f * t) * sin(twoPi * 3f * t)
+            rot += 10f * exp(-3.8f * t) * sin(twoPi * 3f * t)
+            earBob += 12f * exp(-3f * t) * sin(twoPi * 2.5f * t)
+            tailWag += 28f * sin(twoPi * 4f * t) * (1f - t)
         }
 
-        drawRipple(canvas, cx, cy, r)
+        // Alert ripple behind character (SOS / buzzed)
+        drawRipple(canvas, cx, cy, u)
 
+        // Soft ground drop shadow beneath the seated feet
+        val liftRatio = ((-offY) / dp(14f)).coerceIn(0f, 1f)
+        val shadowScale = (if (isDragging) 0.55f else 1f) * (1f - 0.28f * liftRatio)
+        val shadowAlpha = ((if (isDragging) 24f else 48f) * (1f - 0.35f * liftRatio)).roundToInt().coerceIn(0, 255)
+        oval(
+            canvas,
+            cx + offX * 0.4f,
+            cy + 1.07f * u,
+            0.66f * u * shadowScale,
+            0.16f * u * shadowScale,
+            fill(0xFF3A2E39.toInt()).apply { alpha = shadowAlpha },
+        )
+
+        // Draw the full-body seated chibi companion
         canvas.save()
         canvas.translate(cx + offX, cy + offY)
         canvas.rotate(rot)
-        canvas.scale(scaleX, scaleY)
-        drawAvatar(canvas, r)
-        drawIdlePawsAndSparkle(canvas, r)
-        drawBadges(canvas, r)
+        // Pivot squish/stretch near the seated base so the feet stay grounded
+        canvas.scale(scaleX, scaleY, 0f, 0.92f * u)
+        drawFullBodyChibi(canvas, u, headTilt, earBob, tailWag)
+        drawIdleSparkle(canvas, u)
         canvas.restore()
 
-        if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, r)
+        // Compact battery + mood micro-pill tucked cleanly below the chibi feet
+        drawMicroPill(canvas, cx, cy + 1.36f * u)
+
+        if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, u)
         drawSpeech(canvas)
-        drawHearts(canvas, cx, cy, r)
+        drawHearts(canvas, cx, cy, u)
     }
 
     // ================================================================= internals
@@ -611,10 +679,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         listener?.onBubbleLayoutChanged(this)
     }
 
-    private fun needsLoop(): Boolean = true
-
     private fun updateReactionLoop() {
-        val need = isAttachedToWindow && needsLoop()
+        val need = isAttachedToWindow
         if (need && loopAnimator == null) {
             loopAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 2400L
@@ -667,17 +733,14 @@ class AvatarBubbleView(context: Context) : View(context) {
         (Color.blue(c) * f).roundToInt().coerceIn(0, 255),
     )
 
-    private fun parseColorSafe(raw: String?, fallback: Int): Int {
-        if (raw.isNullOrBlank()) return fallback
-        var s = raw.trim()
-        if (s.length == 4 && s.startsWith("#")) {
-            s = "#" + s.substring(1).map { "$it$it" }.joinToString("")
-        }
-        return try {
-            Color.parseColor(s)
-        } catch (e: IllegalArgumentException) {
-            fallback
-        }
+    private fun blend(a: Int, b: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        return Color.argb(
+            (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * k).roundToInt(),
+            (Color.red(a) + (Color.red(b) - Color.red(a)) * k).roundToInt(),
+            (Color.green(a) + (Color.green(b) - Color.green(a)) * k).roundToInt(),
+            (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k).roundToInt(),
+        )
     }
 
     private fun batteryColor(level: Int): Int = when {
@@ -693,59 +756,32 @@ class AvatarBubbleView(context: Context) : View(context) {
         state.reaction == "buzzed" -> EyeStyle.EXCITED
         state.reaction == "sos" -> EyeStyle.WORRIED
         state.reaction == "low_battery" -> EyeStyle.TIRED
-        activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WAVE_PAW -> EyeStyle.HAPPY
-        activeGesture == IdleGesture.COZY_STRETCH -> EyeStyle.CLOSED
+        !isDragging && (activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WAVE_PAW) -> EyeStyle.HAPPY
+        !isDragging && activeGesture == IdleGesture.COZY_STRETCH -> EyeStyle.CLOSED
         blinking -> EyeStyle.BLINK
         else -> EyeStyle.NORMAL
     }
 
-    private fun drawIdlePawsAndSparkle(canvas: Canvas, r: Float) {
-        val p = palette(state.animal)
-        val pawColor = p.fur
-        val pawOutline = stroke(darken(p.fur, 0.8f), dp(1.2f))
-        val pawR = dp(5.5f)
-        // Cute resting left paw on rim
-        oval(canvas, -r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, fill(pawColor))
-        oval(canvas, -r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, pawOutline)
-
-        if (activeGesture == IdleGesture.WAVE_PAW) {
-            val g = gestureT.coerceIn(0f, 1f)
-            val env = sin(g * PI.toFloat())
-            val waveAngle = -30f + 28f * sin(g * (2 * PI).toFloat() * 3f)
-            canvas.save()
-            canvas.translate(r * 0.72f, r * 0.2f - dp(4f) * env)
-            canvas.rotate(waveAngle)
-            oval(canvas, 0f, 0f, pawR * 1.15f, pawR * 0.9f, fill(pawColor))
-            oval(canvas, 0f, 0f, pawR * 1.15f, pawR * 0.9f, pawOutline)
-            // tiny pink paw pad
-            canvas.drawCircle(0f, dp(0.6f), dp(2.2f), fill(0xFFFFA8C5.toInt()))
-            canvas.restore()
-        } else {
-            oval(canvas, r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, fill(pawColor))
-            oval(canvas, r * 0.54f, r * 0.68f, pawR, pawR * 0.78f, pawOutline)
-        }
-
-        // Cute floating sparkle or mini-heart during idle gestures
-        if (tapElapsedMs < 0f && (activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WIGGLE || activeGesture == IdleGesture.COZY_STRETCH)) {
-            val g = gestureT.coerceIn(0f, 1f)
-            val alpha = (sin(g * PI.toFloat()) * 235f).roundToInt().coerceIn(0, 255)
-            val sy = -r * 0.92f - dp(9f) * g
-            val sx = if (activeGesture == IdleGesture.WIGGLE) -r * 0.65f else r * 0.65f
-            if (activeGesture == IdleGesture.HAPPY_HOP) {
-                drawHeart(canvas, sx, sy, dp(8f), fill(0xFFFF8FAB.toInt()).apply { this.alpha = alpha })
-            } else {
-                textPaint.textSize = sp(11f)
-                textPaint.color = 0xFFFFB84D.toInt()
-                textPaint.alpha = alpha
-                canvas.drawText("✦", sx, sy, textPaint)
-                textPaint.alpha = 255
-            }
-        }
+    private fun palette(animal: String): Palette = when (animal) {
+        "cat" -> Palette(0xFFFFD7A8.toInt(), 0xFFFFB3C1.toInt(), 0xFFFFF3E4.toInt(), 0xFFE5A46C.toInt())
+        "shiba" -> Palette(0xFFF5B06A.toInt(), 0xFFFFF3E2.toInt(), 0xFFFFF5E8.toInt(), 0xFFD2833E.toInt())
+        "bear" -> Palette(0xFFC89F7C.toInt(), 0xFFEBCBAE.toInt(), 0xFFF5E6D6.toInt(), 0xFF8E6A4E.toInt())
+        "duck" -> Palette(0xFFFFE07A.toInt(), 0xFFFFA449.toInt(), 0xFFFFF1B8.toInt(), 0xFFE2B136.toInt())
+        "frog" -> Palette(0xFFA8DE8E.toInt(), 0xFFFFFFFF.toInt(), 0xFFE0F6D4.toInt(), 0xFF69AE53.toInt())
+        "fox" -> Palette(0xFFFF9D5C.toInt(), 0xFFFFF7EF.toInt(), 0xFFFFF7EF.toInt(), 0xFF5E4134.toInt())
+        "panda" -> Palette(0xFFFFFFFF.toInt(), 0xFF3D3A45.toInt(), 0xFFFFFFFF.toInt(), 0xFF3D3A45.toInt())
+        else -> Palette(0xFFFFFDFB.toInt(), 0xFFFFC2D4.toInt(), 0xFFFFF4F7.toInt(), 0xFFD9C3BE.toInt()) // bunny
     }
 
-    // ---------------------------------------------------------------- avatar
+    private fun outlineColorFor(animal: String, p: Palette): Int = when (animal) {
+        "panda" -> 0xFF555060.toInt()
+        "bunny" -> 0xFFCDB7B2.toInt()
+        else -> darken(p.fur, 0.76f)
+    }
 
-    private fun drawRipple(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+    // ================================================================= full-body chibi drawing
+
+    private fun drawRipple(canvas: Canvas, cx: Float, cy: Float, u: Float) {
         val color = when (state.reaction) {
             "sos" -> sosRed
             "buzzed" -> ringColor()
@@ -753,242 +789,599 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
         for (phase in floatArrayOf(0f, 0.5f)) {
             val p = (loopT + phase) % 1f
-            val alpha = ((1f - p) * 150).roundToInt()
-            canvas.drawCircle(cx, cy, r + p * (boxPad - dp(1f)), stroke(color, dp(2.5f)).apply { this.alpha = alpha })
+            val alpha = ((1f - p) * 145).roundToInt().coerceIn(0, 255)
+            canvas.drawCircle(
+                cx,
+                cy + 0.05f * u,
+                u * 0.92f + p * dp(14f),
+                stroke(color, dp(2.4f)).apply { this.alpha = alpha },
+            )
         }
     }
 
-    private fun drawAvatar(canvas: Canvas, r: Float) {
-        // soft drop shadow
-        canvas.drawCircle(0f, dp(2f), r + dp(0.5f), fill(0x26000000))
+    private fun drawFullBodyChibi(
+        canvas: Canvas,
+        u: Float,
+        headTilt: Float,
+        earBob: Float,
+        tailWag: Float,
+    ) {
+        val animal = state.animal
+        val p = palette(animal)
+        val outlineCol = outlineColorFor(animal, p)
+        val outlineW = dp(1.45f)
 
-        // ring
-        val sosPulse = state.reaction == "sos"
-        if (sosPulse) {
-            val t = 0.5f + 0.5f * sin(loopT * (2 * PI).toFloat() * 2f)
-            canvas.drawCircle(0f, 0f, r, fill(blend(partnerRing, sosRed, t)))
-        } else if (state.isCircle) {
-            fillPaint.color = Color.WHITE
-            fillPaint.shader = circleGradient
-            canvas.drawCircle(0f, 0f, r, fillPaint)
-            fillPaint.shader = null
-        } else {
-            canvas.drawCircle(0f, 0f, r, fill(partnerRing))
-        }
+        // 1. Wagging tail (or duck tail / frog hind legs) behind the body
+        drawTail(canvas, animal, p, outlineCol, outlineW, u, tailWag)
 
-        // background (user's accent color)
-        val inner = r - ringWidth
-        canvas.drawCircle(0f, 0f, inner, fill(parseColorSafe(state.accentColor, 0xFFFFE4EC.toInt())))
+        // 2. Plump seated chibi torso
+        drawTorso(canvas, animal, p, outlineCol, outlineW, u)
 
-        // animal, clipped to the inner circle
+        // 3. Seated bottom feet (or dangling & swinging legs when isDragging == true!)
+        drawFeet(canvas, animal, p, outlineCol, outlineW, u)
+
+        // 4. Cute pastel scarf / collar accent around the neck (+ circle member-count pill)
+        drawScarfAndCirclePill(canvas, u)
+
+        // 5. Resting front paws (waving paw is drawn in front of the cheek after the head)
+        val isWaving = !isDragging && activeGesture == IdleGesture.WAVE_PAW && tapElapsedMs < 0f
+        drawFrontPaws(canvas, animal, p, outlineCol, outlineW, u, drawRightPaw = !isWaving)
+
+        // 6. Oversized expressive chibi head
         canvas.save()
-        headClip.reset()
-        headClip.addCircle(0f, 0f, inner, Path.Direction.CW)
-        canvas.clipPath(headClip)
-        drawAnimal(canvas, inner)
+        canvas.translate(0f, -0.26f * u)
+        canvas.rotate(headTilt, 0f, 0.45f * u)
+        drawChibiHead(canvas, animal, p, outlineCol, outlineW, u, earBob)
         canvas.restore()
 
-        // thin white inner highlight ring
-        canvas.drawCircle(0f, 0f, inner, stroke(0xCCFFFFFF.toInt(), dp(1.2f)))
+        // 7. Raised waving paw with pink pad in front of cheek during WAVE_PAW
+        if (isWaving) {
+            drawWavingRightPaw(canvas, animal, p, outlineCol, outlineW, u)
+        }
     }
 
-    private fun blend(a: Int, b: Int, t: Float): Int {
-        val k = t.coerceIn(0f, 1f)
-        return Color.argb(
-            (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * k).roundToInt(),
-            (Color.red(a) + (Color.red(b) - Color.red(a)) * k).roundToInt(),
-            (Color.green(a) + (Color.green(b) - Color.green(a)) * k).roundToInt(),
-            (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k).roundToInt(),
-        )
+    private fun drawTail(
+        canvas: Canvas,
+        animal: String,
+        p: Palette,
+        outlineCol: Int,
+        outlineW: Float,
+        u: Float,
+        tailWag: Float,
+    ) {
+        val out = stroke(outlineCol, outlineW)
+        when (animal) {
+            "cat" -> {
+                canvas.save()
+                canvas.translate(0.36f * u, 0.78f * u)
+                canvas.rotate(tailWag * 0.85f)
+                tmpPath.reset()
+                tmpPath.moveTo(0f, 0f)
+                tmpPath.cubicTo(0.38f * u, -0.02f * u, 0.48f * u, -0.34f * u, 0.30f * u, -0.48f * u)
+                canvas.drawPath(tmpPath, stroke(outlineCol, 0.21f * u))
+                canvas.drawPath(tmpPath, stroke(p.fur, 0.14f * u))
+                canvas.restore()
+            }
+
+            "fox" -> {
+                canvas.save()
+                canvas.translate(0.30f * u, 0.82f * u)
+                canvas.rotate(-12f + tailWag * 0.75f)
+                oval(canvas, 0.30f * u, -0.10f * u, 0.34f * u, 0.19f * u, fill(p.fur))
+                // Fluffy cream tip
+                oval(canvas, 0.48f * u, -0.14f * u, 0.16f * u, 0.13f * u, fill(p.muzzle))
+                oval(canvas, 0.30f * u, -0.10f * u, 0.34f * u, 0.19f * u, out)
+                canvas.restore()
+            }
+
+            "shiba" -> {
+                canvas.save()
+                canvas.translate(0.34f * u, 0.74f * u)
+                canvas.rotate(tailWag * 0.7f)
+                canvas.drawCircle(0.18f * u, -0.12f * u, 0.19f * u, fill(p.fur))
+                canvas.drawCircle(0.18f * u, -0.12f * u, 0.19f * u, out)
+                canvas.drawCircle(0.20f * u, -0.12f * u, 0.09f * u, fill(p.muzzle))
+                canvas.restore()
+            }
+
+            "duck" -> {
+                // Cute upturned duck tail feathers
+                canvas.save()
+                canvas.translate(0.38f * u, 0.78f * u)
+                canvas.rotate(tailWag * 0.65f)
+                triangle(
+                    canvas,
+                    -0.06f * u, 0.08f * u,
+                    0.26f * u, -0.12f * u,
+                    0.02f * u, -0.16f * u,
+                    softFill(p.fur),
+                )
+                canvas.drawLine(-0.02f * u, 0.05f * u, 0.22f * u, -0.10f * u, out)
+                canvas.restore()
+            }
+
+            "frog" -> {
+                // Cute tucked frog hind legs peeking out on both sides
+                val wiggle = tailWag * 0.25f
+                for (s in floatArrayOf(-1f, 1f)) {
+                    canvas.save()
+                    canvas.translate(s * 0.42f * u, 0.80f * u)
+                    canvas.rotate(s * (-18f + wiggle))
+                    oval(canvas, 0f, 0f, 0.17f * u, 0.14f * u, fill(p.fur))
+                    oval(canvas, 0f, 0f, 0.17f * u, 0.14f * u, out)
+                    canvas.restore()
+                }
+            }
+
+            "panda" -> {
+                canvas.save()
+                canvas.translate(0.38f * u, 0.80f * u)
+                canvas.rotate(tailWag * 0.6f)
+                canvas.drawCircle(0.10f * u, -0.02f * u, 0.14f * u, fill(p.dark))
+                canvas.restore()
+            }
+
+            "bear" -> {
+                canvas.save()
+                canvas.translate(0.38f * u, 0.80f * u)
+                canvas.rotate(tailWag * 0.6f)
+                canvas.drawCircle(0.10f * u, -0.02f * u, 0.14f * u, fill(p.fur))
+                canvas.drawCircle(0.10f * u, -0.02f * u, 0.14f * u, out)
+                canvas.restore()
+            }
+
+            else -> { // bunny cotton-ball puff tail
+                canvas.save()
+                canvas.translate(0.38f * u, 0.80f * u)
+                canvas.rotate(tailWag * 0.6f)
+                canvas.drawCircle(0.12f * u, -0.02f * u, 0.16f * u, fill(Color.WHITE))
+                canvas.drawCircle(0.12f * u, -0.02f * u, 0.16f * u, out)
+                canvas.restore()
+            }
+        }
     }
 
-    private fun palette(animal: String): Palette = when (animal) {
-        "cat" -> Palette(0xFFFFD7A8.toInt(), 0xFFFFB3C1.toInt(), 0xFFFFF1DE.toInt(), 0xFFF0B37E.toInt())
-        "shiba" -> Palette(0xFFF5B06A.toInt(), 0xFFFFF3E2.toInt(), 0xFFFFF3E2.toInt(), 0xFFD98A44.toInt())
-        "bear" -> Palette(0xFFC89F7C.toInt(), 0xFFEBCBAE.toInt(), 0xFFF4E3D2.toInt(), 0xFF8E6A4E.toInt())
-        "duck" -> Palette(0xFFFFE07A.toInt(), 0xFFFFA449.toInt(), 0xFFFFA449.toInt(), 0xFFE8B93F.toInt())
-        "frog" -> Palette(0xFFA8DE8E.toInt(), 0xFFFFFFFF.toInt(), 0xFFD7F2C8.toInt(), 0xFF6DB257.toInt())
-        "fox" -> Palette(0xFFFF9D5C.toInt(), 0xFFFFF7EF.toInt(), 0xFFFFF7EF.toInt(), 0xFF5E4134.toInt())
-        "panda" -> Palette(0xFFFFFFFF.toInt(), 0xFF3D3A45.toInt(), 0xFFFFFFFF.toInt(), 0xFF3D3A45.toInt())
-        else -> Palette(0xFFFFFDFB.toInt(), 0xFFFFC2D4.toInt(), 0xFFFFFFFF.toInt(), 0xFFE9D9D4.toInt()) // bunny
+    private fun drawTorso(
+        canvas: Canvas,
+        animal: String,
+        p: Palette,
+        outlineCol: Int,
+        outlineW: Float,
+        u: Float,
+    ) {
+        val bodyY = 0.69f * u
+        val rx = 0.46f * u
+        val ry = 0.37f * u
+
+        // Plump seated chibi body
+        oval(canvas, 0f, bodyY, rx, ry, fill(p.fur))
+
+        // Cute soft belly patch (or panda shoulder band)
+        if (animal == "panda") {
+            // Classic panda dark shoulder band across upper chest
+            tmpRect.set(-rx * 0.92f, bodyY - ry * 0.85f, rx * 0.92f, bodyY + ry * 0.15f)
+            canvas.drawRoundRect(tmpRect, 0.18f * u, 0.18f * u, fill(p.dark))
+            // Re-draw lower white tummy nicely
+            oval(canvas, 0f, bodyY + 0.10f * u, 0.34f * u, 0.24f * u, fill(p.fur))
+        } else {
+            val bellyColor = when (animal) {
+                "duck" -> 0xFFFFF2BD.toInt()
+                "frog" -> p.muzzle
+                "bunny" -> 0xFFFFF0F4.toInt()
+                else -> p.muzzle
+            }
+            oval(canvas, 0f, bodyY + 0.06f * u, 0.29f * u, 0.24f * u, fill(bellyColor))
+        }
+
+        // Torso outline
+        oval(canvas, 0f, bodyY, rx, ry, stroke(outlineCol, outlineW))
     }
 
-    /** Draws the animal centered at (0,0); [u] is the inner circle radius. */
-    private fun drawAnimal(canvas: Canvas, u: Float) {
-        val p = palette(state.animal)
-        val outline = stroke(darken(p.fur, 0.82f), u * 0.035f)
+    private fun drawFeet(
+        canvas: Canvas,
+        animal: String,
+        p: Palette,
+        outlineCol: Int,
+        outlineW: Float,
+        u: Float,
+    ) {
+        val out = stroke(outlineCol, outlineW)
+        val twoPi = (2 * PI).toFloat()
+        val footColor = when (animal) {
+            "duck" -> p.inner // orange duck feet
+            "panda" -> p.dark
+            else -> p.fur
+        }
+        val footOutline = if (animal == "duck") stroke(darken(p.inner, 0.78f), outlineW) else out
+        val padColor = when (animal) {
+            "duck" -> darken(p.inner, 0.9f)
+            "frog" -> p.dark
+            "panda" -> 0xFF6B6675.toInt()
+            else -> pawPadPink
+        }
+
+        if (isDragging) {
+            // Dangling & gently swinging little legs while dragged!
+            val swing = sin(loopT * twoPi * 3f) * 22f
+            for (s in floatArrayOf(-1f, 1f)) {
+                val angle = s * 10f + (if (s < 0f) swing else -swing * 0.85f)
+                canvas.save()
+                canvas.translate(s * 0.21f * u, 0.94f * u)
+                canvas.rotate(angle)
+                // Little dangling leg + foot
+                oval(canvas, 0f, 0.15f * u, 0.12f * u, 0.18f * u, fill(footColor))
+                oval(canvas, 0f, 0.15f * u, 0.12f * u, 0.18f * u, footOutline)
+                // Tiny sole pad peeking at bottom
+                if (animal != "duck" && animal != "frog") {
+                    canvas.drawCircle(0f, 0.21f * u, 0.055f * u, fill(padColor))
+                }
+                canvas.restore()
+            }
+        } else {
+            // Cozy seated bottom feet tucked forward
+            val hopKick = if (activeGesture == IdleGesture.HAPPY_HOP && tapElapsedMs < 0f) {
+                abs(sin(gestureT * twoPi)) * 0.06f * u
+            } else {
+                0f
+            }
+            for (s in floatArrayOf(-1f, 1f)) {
+                canvas.save()
+                canvas.translate(s * 0.26f * u, 0.98f * u + hopKick)
+                canvas.rotate(s * -14f)
+                oval(canvas, 0f, 0f, 0.16f * u, 0.115f * u, fill(footColor))
+                oval(canvas, 0f, 0f, 0.16f * u, 0.115f * u, footOutline)
+                if (animal != "duck" && animal != "frog") {
+                    // Cute pink paw pad on seated sole
+                    canvas.drawCircle(0f, 0.01f * u, 0.055f * u, fill(padColor))
+                    canvas.drawCircle(-0.055f * u, -0.04f * u, 0.022f * u, fill(padColor))
+                    canvas.drawCircle(0f, -0.055f * u, 0.022f * u, fill(padColor))
+                    canvas.drawCircle(0.055f * u, -0.04f * u, 0.022f * u, fill(padColor))
+                }
+                canvas.restore()
+            }
+        }
+    }
+
+    private fun drawScarfAndCirclePill(canvas: Canvas, u: Float) {
+        val isSos = state.reaction == "sos"
+        val baseColor = when {
+            isSos -> {
+                val pulse = 0.5f + 0.5f * sin(loopT * (2 * PI).toFloat() * 2f)
+                blend(ringColor(), sosRed, pulse)
+            }
+            state.isCircle -> circleAccentMint
+            else -> partnerAccent
+        }
+        val tailColor = when {
+            isSos -> darken(baseColor, 0.92f)
+            state.isCircle -> circleAccentSky
+            else -> blend(partnerAccent, Color.WHITE, 0.25f)
+        }
+        val scarfBorder = darken(baseColor, 0.78f)
+        val sw = dp(1.1f)
+
+        // Draped scarf tail on the left-front side
+        canvas.save()
+        canvas.translate(-0.22f * u, 0.45f * u)
+        canvas.rotate(12f + sin(loopT * (2 * PI).toFloat()) * 3f)
+        tmpRect.set(-0.10f * u, 0f, 0.10f * u, 0.30f * u)
+        canvas.drawRoundRect(tmpRect, 0.07f * u, 0.07f * u, fill(tailColor))
+        canvas.drawRoundRect(tmpRect, 0.07f * u, 0.07f * u, stroke(scarfBorder, sw))
+        canvas.restore()
+
+        // Main cozy pastel scarf wrap around the neck
+        tmpRect.set(-0.42f * u, 0.33f * u, 0.42f * u, 0.50f * u)
+        canvas.drawRoundRect(tmpRect, 0.10f * u, 0.10f * u, fill(baseColor))
+        canvas.drawRoundRect(tmpRect, 0.10f * u, 0.10f * u, stroke(scarfBorder, sw))
+
+        // Tiny soft highlight/charm at the collar center
+        canvas.drawCircle(0f, 0.42f * u, 0.045f * u, fill(0xFFFFF7D6.toInt()))
+
+        // Tiny circular member-count pill when Friend Circle has > 1 member
+        val count = state.memberCount
+        if (state.isCircle && count != null && count > 1) {
+            val px = 0.52f * u
+            val py = 0.43f * u
+            val pr = dp(8.2f)
+            canvas.drawCircle(px, py, pr, fill(0xFF4CC9A4.toInt()))
+            canvas.drawCircle(px, py, pr, stroke(Color.WHITE, dp(1.4f)))
+            drawCenteredText(
+                canvas,
+                if (count > 9) "9+" else count.toString(),
+                px,
+                py,
+                sp(8.8f),
+                Color.WHITE,
+            )
+        }
+    }
+
+    private fun drawFrontPaws(
+        canvas: Canvas,
+        animal: String,
+        p: Palette,
+        outlineCol: Int,
+        outlineW: Float,
+        u: Float,
+        drawRightPaw: Boolean,
+    ) {
+        val pawColor = if (animal == "panda") p.dark else p.fur
+        val pawOutline = stroke(outlineCol, outlineW)
+        val pawRx = if (animal == "duck") 0.15f * u else 0.135f * u
+        val pawRy = if (animal == "duck") 0.19f * u else 0.115f * u
+        val twoPi = (2 * PI).toFloat()
+
+        // Left front paw (or little duck wing)
+        canvas.save()
+        if (isDragging) {
+            // Raised slightly in a cute "being carried!" pose
+            canvas.translate(-0.44f * u, 0.52f * u)
+            canvas.rotate(-28f + sin(loopT * twoPi * 2f) * 8f)
+        } else {
+            canvas.translate(-0.37f * u, 0.67f * u)
+            canvas.rotate(18f + sin(loopT * twoPi) * 3f)
+        }
+        oval(canvas, 0f, 0f, pawRx, pawRy, fill(pawColor))
+        oval(canvas, 0f, 0f, pawRx, pawRy, pawOutline)
+        canvas.restore()
+
+        if (drawRightPaw) {
+            canvas.save()
+            if (isDragging) {
+                canvas.translate(0.44f * u, 0.52f * u)
+                canvas.rotate(28f - sin(loopT * twoPi * 2f) * 8f)
+            } else {
+                canvas.translate(0.37f * u, 0.67f * u)
+                canvas.rotate(-18f - sin(loopT * twoPi) * 3f)
+            }
+            oval(canvas, 0f, 0f, pawRx, pawRy, fill(pawColor))
+            oval(canvas, 0f, 0f, pawRx, pawRy, pawOutline)
+            canvas.restore()
+        }
+    }
+
+    private fun drawWavingRightPaw(
+        canvas: Canvas,
+        animal: String,
+        p: Palette,
+        outlineCol: Int,
+        outlineW: Float,
+        u: Float,
+    ) {
+        val pawColor = if (animal == "panda") p.dark else p.fur
+        val pawOutline = stroke(outlineCol, outlineW)
+        val pawRx = if (animal == "duck") 0.15f * u else 0.135f * u
+        val pawRy = if (animal == "duck") 0.19f * u else 0.115f * u
+        val twoPi = (2 * PI).toFloat()
+        val g = gestureT.coerceIn(0f, 1f)
+        val env = sin(g * PI.toFloat())
+        val waveAngle = -35f + 28f * sin(g * twoPi * 3f)
+        canvas.save()
+        canvas.translate(0.56f * u, 0.34f * u - dp(5f) * env)
+        canvas.rotate(waveAngle)
+        oval(canvas, 0f, 0f, pawRx * 1.15f, pawRy * 1.1f, fill(pawColor))
+        oval(canvas, 0f, 0f, pawRx * 1.15f, pawRy * 1.1f, pawOutline)
+        if (animal != "duck") {
+            canvas.drawCircle(0f, 0.01f * u, 0.055f * u, fill(pawPadPink))
+        }
+        canvas.restore()
+    }
+
+    /** Draws the oversized expressive chibi head centered at (0, 0). */
+    private fun drawChibiHead(
+        canvas: Canvas,
+        animal: String,
+        p: Palette,
+        outlineCol: Int,
+        outlineW: Float,
+        u: Float,
+        earBob: Float,
+    ) {
+        val outline = stroke(outlineCol, outlineW)
         val eyes = eyeStyle()
-        when (state.animal) {
+        val headRx = 0.68f * u
+        val headRy = 0.60f * u
+
+        when (animal) {
             "cat" -> {
                 for (s in floatArrayOf(-1f, 1f)) {
-                    triangle(canvas, s * 0.58f * u, -0.05f * u, s * 0.5f * u, -0.72f * u, s * 0.1f * u, -0.38f * u, softFill(p.fur))
-                    triangle(canvas, s * 0.48f * u, -0.14f * u, s * 0.45f * u, -0.56f * u, s * 0.2f * u, -0.36f * u, softFill(p.inner))
+                    canvas.save()
+                    canvas.rotate(s * earBob * 0.7f, s * 0.36f * u, -0.34f * u)
+                    triangle(canvas, s * 0.60f * u, -0.14f * u, s * 0.52f * u, -0.84f * u, s * 0.12f * u, -0.46f * u, softFill(p.fur))
+                    triangle(canvas, s * 0.60f * u, -0.14f * u, s * 0.52f * u, -0.84f * u, s * 0.12f * u, -0.46f * u, outline)
+                    triangle(canvas, s * 0.49f * u, -0.22f * u, s * 0.46f * u, -0.66f * u, s * 0.22f * u, -0.44f * u, softFill(p.inner))
+                    canvas.restore()
                 }
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, fill(p.fur))
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, outline)
-                val stripe = stroke(p.dark, 0.05f * u)
-                canvas.drawLine(0f, -0.42f * u, 0f, -0.27f * u, stripe)
-                canvas.drawLine(-0.14f * u, -0.39f * u, -0.12f * u, -0.3f * u, stripe)
-                canvas.drawLine(0.14f * u, -0.39f * u, 0.12f * u, -0.3f * u, stripe)
-                drawBlush(canvas, u, 0.4f, 0.34f)
-                drawEyePair(canvas, 0.25f * u, 0.12f * u, 0.075f * u, eyes, false)
-                oval(canvas, 0f, 0.27f * u, 0.06f * u, 0.042f * u, fill(0xFFFF8FA3.toInt()))
-                drawMouth(canvas, 0f, 0.31f * u, 0.09f * u, eyes)
-                val whisker = stroke(0x99A0786A.toInt(), 0.022f * u)
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, fill(p.fur))
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, outline)
+                val stripe = stroke(p.dark, 0.052f * u)
+                canvas.drawLine(0f, -0.52f * u, 0f, -0.35f * u, stripe)
+                canvas.drawLine(-0.15f * u, -0.49f * u, -0.13f * u, -0.38f * u, stripe)
+                canvas.drawLine(0.15f * u, -0.49f * u, 0.13f * u, -0.38f * u, stripe)
+                drawBlush(canvas, u, 0.44f, 0.22f)
+                drawEyePair(canvas, 0.26f * u, 0.02f * u, 0.095f * u, eyes, onDark = false)
+                oval(canvas, 0f, 0.18f * u, 0.065f * u, 0.045f * u, fill(0xFFFF8FA3.toInt()))
+                drawMouth(canvas, 0f, 0.23f * u, 0.095f * u, eyes)
+                val whisker = stroke(0x999C7466.toInt(), 0.026f * u)
                 for (s in floatArrayOf(-1f, 1f)) {
-                    canvas.drawLine(s * 0.44f * u, 0.27f * u, s * 0.82f * u, 0.2f * u, whisker)
-                    canvas.drawLine(s * 0.44f * u, 0.34f * u, s * 0.82f * u, 0.36f * u, whisker)
+                    canvas.drawLine(s * 0.46f * u, 0.16f * u, s * 0.80f * u, 0.10f * u, whisker)
+                    canvas.drawLine(s * 0.46f * u, 0.23f * u, s * 0.80f * u, 0.26f * u, whisker)
                 }
             }
 
             "shiba" -> {
                 for (s in floatArrayOf(-1f, 1f)) {
-                    triangle(canvas, s * 0.6f * u, -0.02f * u, s * 0.5f * u, -0.72f * u, s * 0.1f * u, -0.38f * u, softFill(p.fur))
-                    triangle(canvas, s * 0.49f * u, -0.12f * u, s * 0.45f * u, -0.55f * u, s * 0.21f * u, -0.36f * u, softFill(p.inner))
+                    canvas.save()
+                    canvas.rotate(s * earBob * 0.7f, s * 0.36f * u, -0.34f * u)
+                    triangle(canvas, s * 0.62f * u, -0.10f * u, s * 0.52f * u, -0.84f * u, s * 0.12f * u, -0.46f * u, softFill(p.fur))
+                    triangle(canvas, s * 0.62f * u, -0.10f * u, s * 0.52f * u, -0.84f * u, s * 0.12f * u, -0.46f * u, outline)
+                    triangle(canvas, s * 0.50f * u, -0.20f * u, s * 0.47f * u, -0.65f * u, s * 0.22f * u, -0.44f * u, softFill(p.inner))
+                    canvas.restore()
                 }
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, fill(p.fur))
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, fill(p.fur))
                 canvas.save()
                 tmpPath.reset()
-                tmpPath.addCircle(0f, 0.18f * u, 0.62f * u, Path.Direction.CW)
+                tmpRect.set(-headRx, 0.04f * u - headRy, headRx, 0.04f * u + headRy)
+                tmpPath.addOval(tmpRect, Path.Direction.CW)
                 canvas.clipPath(tmpPath)
-                oval(canvas, 0f, 0.52f * u, 0.46f * u, 0.32f * u, fill(p.muzzle))
-                oval(canvas, -0.3f * u, 0.38f * u, 0.27f * u, 0.2f * u, fill(p.muzzle))
-                oval(canvas, 0.3f * u, 0.38f * u, 0.27f * u, 0.2f * u, fill(p.muzzle))
+                oval(canvas, 0f, 0.40f * u, 0.50f * u, 0.34f * u, fill(p.muzzle))
+                oval(canvas, -0.32f * u, 0.26f * u, 0.29f * u, 0.22f * u, fill(p.muzzle))
+                oval(canvas, 0.32f * u, 0.26f * u, 0.29f * u, 0.22f * u, fill(p.muzzle))
                 canvas.restore()
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, outline)
-                // signature shiba eyebrow dots
-                oval(canvas, -0.24f * u, -0.03f * u, 0.06f * u, 0.04f * u, fill(p.muzzle))
-                oval(canvas, 0.24f * u, -0.03f * u, 0.06f * u, 0.04f * u, fill(p.muzzle))
-                drawBlush(canvas, u, 0.42f, 0.3f)
-                drawEyePair(canvas, 0.24f * u, 0.1f * u, 0.075f * u, eyes, false)
-                oval(canvas, 0f, 0.29f * u, 0.07f * u, 0.05f * u, fill(inkColor))
-                drawMouth(canvas, 0f, 0.35f * u, 0.09f * u, eyes)
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, outline)
+                // Signature shiba eyebrow dots
+                oval(canvas, -0.25f * u, -0.15f * u, 0.068f * u, 0.044f * u, fill(p.muzzle))
+                oval(canvas, 0.25f * u, -0.15f * u, 0.068f * u, 0.044f * u, fill(p.muzzle))
+                drawBlush(canvas, u, 0.45f, 0.20f)
+                drawEyePair(canvas, 0.25f * u, 0.01f * u, 0.095f * u, eyes, onDark = false)
+                oval(canvas, 0f, 0.19f * u, 0.075f * u, 0.052f * u, fill(inkColor))
+                drawMouth(canvas, 0f, 0.26f * u, 0.095f * u, eyes)
             }
 
             "bear" -> {
                 for (s in floatArrayOf(-1f, 1f)) {
-                    canvas.drawCircle(s * 0.44f * u, -0.3f * u, 0.2f * u, fill(p.fur))
-                    canvas.drawCircle(s * 0.44f * u, -0.3f * u, 0.11f * u, fill(p.inner))
+                    canvas.save()
+                    canvas.rotate(s * earBob * 0.5f, s * 0.44f * u, -0.34f * u)
+                    canvas.drawCircle(s * 0.48f * u, -0.40f * u, 0.22f * u, fill(p.fur))
+                    canvas.drawCircle(s * 0.48f * u, -0.40f * u, 0.22f * u, outline)
+                    canvas.drawCircle(s * 0.48f * u, -0.40f * u, 0.12f * u, fill(p.inner))
+                    canvas.restore()
                 }
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, fill(p.fur))
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, outline)
-                oval(canvas, 0f, 0.36f * u, 0.25f * u, 0.19f * u, fill(p.muzzle))
-                drawBlush(canvas, u, 0.42f, 0.3f)
-                drawEyePair(canvas, 0.26f * u, 0.08f * u, 0.075f * u, eyes, false)
-                oval(canvas, 0f, 0.29f * u, 0.075f * u, 0.055f * u, fill(inkColor))
-                drawMouth(canvas, 0f, 0.37f * u, 0.08f * u, eyes)
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, fill(p.fur))
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, outline)
+                oval(canvas, 0f, 0.24f * u, 0.27f * u, 0.20f * u, fill(p.muzzle))
+                drawBlush(canvas, u, 0.45f, 0.19f)
+                drawEyePair(canvas, 0.27f * u, -0.01f * u, 0.095f * u, eyes, onDark = false)
+                oval(canvas, 0f, 0.17f * u, 0.08f * u, 0.058f * u, fill(inkColor))
+                drawMouth(canvas, 0f, 0.25f * u, 0.085f * u, eyes)
             }
 
             "duck" -> {
-                canvas.drawCircle(0f, 0.15f * u, 0.64f * u, fill(p.fur))
-                canvas.drawCircle(0f, 0.15f * u, 0.64f * u, outline)
-                val tuft = stroke(p.dark, 0.06f * u)
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, fill(p.fur))
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, outline)
+                // Bouncy top feather tuft
+                canvas.save()
+                canvas.rotate(earBob * 1.1f, 0f, -0.54f * u)
+                val tuft = stroke(p.dark, 0.068f * u)
                 tmpPath.reset()
-                tmpPath.moveTo(0f, -0.47f * u)
-                tmpPath.quadTo(-0.04f * u, -0.66f * u, 0.12f * u, -0.7f * u)
-                tmpPath.moveTo(0f, -0.47f * u)
-                tmpPath.quadTo(0.14f * u, -0.56f * u, 0.22f * u, -0.52f * u)
+                tmpPath.moveTo(0f, -0.54f * u)
+                tmpPath.quadTo(-0.05f * u, -0.76f * u, 0.13f * u, -0.80f * u)
+                tmpPath.moveTo(0f, -0.54f * u)
+                tmpPath.quadTo(0.15f * u, -0.64f * u, 0.24f * u, -0.59f * u)
                 canvas.drawPath(tmpPath, tuft)
-                drawBlush(canvas, u, 0.42f, 0.24f)
-                drawEyePair(canvas, 0.26f * u, 0.04f * u, 0.075f * u, eyes, false)
+                canvas.restore()
+                drawBlush(canvas, u, 0.45f, 0.14f)
+                drawEyePair(canvas, 0.27f * u, -0.04f * u, 0.095f * u, eyes, onDark = false)
                 val open = eyes == EyeStyle.HAPPY || eyes == EyeStyle.EXCITED || eyes == EyeStyle.WORRIED
                 if (open) {
-                    oval(canvas, 0f, 0.36f * u, 0.18f * u, 0.1f * u, fill(0xFFFF7A93.toInt()))
-                    oval(canvas, 0f, 0.27f * u, 0.27f * u, 0.1f * u, fill(p.inner))
-                    oval(canvas, 0f, 0.43f * u, 0.2f * u, 0.07f * u, fill(darken(p.inner, 0.92f)))
+                    oval(canvas, 0f, 0.25f * u, 0.20f * u, 0.11f * u, fill(0xFFFF7A93.toInt()))
+                    oval(canvas, 0f, 0.16f * u, 0.29f * u, 0.105f * u, fill(p.inner))
+                    oval(canvas, 0f, 0.33f * u, 0.21f * u, 0.075f * u, fill(darken(p.inner, 0.9f)))
                 } else {
-                    oval(canvas, 0f, 0.32f * u, 0.27f * u, 0.13f * u, fill(p.inner))
-                    canvas.drawLine(-0.19f * u, 0.32f * u, 0.19f * u, 0.32f * u, stroke(darken(p.inner, 0.8f), 0.022f * u))
-                    oval(canvas, -0.07f * u, 0.27f * u, 0.025f * u, 0.015f * u, fill(darken(p.inner, 0.75f)))
-                    oval(canvas, 0.07f * u, 0.27f * u, 0.025f * u, 0.015f * u, fill(darken(p.inner, 0.75f)))
+                    oval(canvas, 0f, 0.21f * u, 0.29f * u, 0.135f * u, fill(p.inner))
+                    canvas.drawLine(-0.20f * u, 0.21f * u, 0.20f * u, 0.21f * u, stroke(darken(p.inner, 0.78f), 0.025f * u))
+                    oval(canvas, -0.07f * u, 0.16f * u, 0.026f * u, 0.016f * u, fill(darken(p.inner, 0.72f)))
+                    oval(canvas, 0.07f * u, 0.16f * u, 0.026f * u, 0.016f * u, fill(darken(p.inner, 0.72f)))
                 }
             }
 
             "frog" -> {
                 for (s in floatArrayOf(-1f, 1f)) {
-                    canvas.drawCircle(s * 0.33f * u, -0.18f * u, 0.25f * u, fill(p.fur))
-                    canvas.drawCircle(s * 0.33f * u, -0.18f * u, 0.25f * u, outline)
+                    canvas.drawCircle(s * 0.36f * u, -0.32f * u, 0.26f * u, fill(p.fur))
+                    canvas.drawCircle(s * 0.36f * u, -0.32f * u, 0.26f * u, outline)
                 }
-                oval(canvas, 0f, 0.25f * u, 0.72f * u, 0.52f * u, fill(p.fur))
-                oval(canvas, 0f, 0.25f * u, 0.72f * u, 0.52f * u, outline)
-                // re-cover the outline seam between head and eye bumps
-                for (s in floatArrayOf(-1f, 1f)) canvas.drawCircle(s * 0.33f * u, -0.14f * u, 0.21f * u, fill(p.fur))
-                for (s in floatArrayOf(-1f, 1f)) canvas.drawCircle(s * 0.33f * u, -0.18f * u, 0.17f * u, fill(Color.WHITE))
-                drawEyePair(canvas, 0.33f * u, -0.17f * u, 0.09f * u, eyes, false)
-                drawBlush(canvas, u, 0.5f, 0.36f)
-                canvas.drawCircle(-0.06f * u, 0.16f * u, 0.022f * u, fill(p.dark))
-                canvas.drawCircle(0.06f * u, 0.16f * u, 0.022f * u, fill(p.dark))
+                oval(canvas, 0f, 0.10f * u, 0.74f * u, 0.52f * u, fill(p.fur))
+                oval(canvas, 0f, 0.10f * u, 0.74f * u, 0.52f * u, outline)
+                // Smoothly blend eye bumps into head
+                for (s in floatArrayOf(-1f, 1f)) {
+                    canvas.drawCircle(s * 0.36f * u, -0.26f * u, 0.22f * u, fill(p.fur))
+                    canvas.drawCircle(s * 0.36f * u, -0.32f * u, 0.18f * u, fill(Color.WHITE))
+                }
+                drawEyePair(canvas, 0.36f * u, -0.31f * u, 0.10f * u, eyes, onDark = false)
+                drawBlush(canvas, u, 0.52f, 0.22f)
+                canvas.drawCircle(-0.07f * u, 0.03f * u, 0.024f * u, fill(p.dark))
+                canvas.drawCircle(0.07f * u, 0.03f * u, 0.024f * u, fill(p.dark))
                 if (eyes == EyeStyle.HAPPY || eyes == EyeStyle.EXCITED) {
-                    tmpRect.set(-0.24f * u, 0.18f * u, 0.24f * u, 0.5f * u)
+                    tmpRect.set(-0.25f * u, 0.06f * u, 0.25f * u, 0.38f * u)
                     canvas.drawArc(tmpRect, 0f, 180f, true, fill(0xFFFF7A93.toInt()))
                 } else {
                     tmpPath.reset()
-                    tmpPath.moveTo(-0.3f * u, 0.3f * u)
-                    tmpPath.quadTo(0f, 0.5f * u, 0.3f * u, 0.3f * u)
-                    canvas.drawPath(tmpPath, stroke(p.dark, 0.04f * u))
+                    tmpPath.moveTo(-0.31f * u, 0.18f * u)
+                    tmpPath.quadTo(0f, 0.38f * u, 0.31f * u, 0.18f * u)
+                    canvas.drawPath(tmpPath, stroke(p.dark, 0.044f * u))
                 }
             }
 
             "fox" -> {
                 for (s in floatArrayOf(-1f, 1f)) {
-                    triangle(canvas, s * 0.62f * u, 0.02f * u, s * 0.52f * u, -0.82f * u, s * 0.08f * u, -0.36f * u, softFill(p.fur))
-                    triangle(canvas, s * 0.52f * u, -0.82f * u, s * 0.55f * u, -0.53f * u, s * 0.36f * u, -0.66f * u, softFill(p.dark))
-                    triangle(canvas, s * 0.5f * u, -0.1f * u, s * 0.48f * u, -0.5f * u, s * 0.22f * u, -0.34f * u, softFill(p.inner))
+                    canvas.save()
+                    canvas.rotate(s * earBob * 0.8f, s * 0.36f * u, -0.34f * u)
+                    triangle(canvas, s * 0.64f * u, -0.08f * u, s * 0.54f * u, -0.92f * u, s * 0.10f * u, -0.44f * u, softFill(p.fur))
+                    triangle(canvas, s * 0.54f * u, -0.92f * u, s * 0.57f * u, -0.62f * u, s * 0.37f * u, -0.74f * u, softFill(p.dark))
+                    triangle(canvas, s * 0.64f * u, -0.08f * u, s * 0.54f * u, -0.92f * u, s * 0.10f * u, -0.44f * u, outline)
+                    triangle(canvas, s * 0.51f * u, -0.18f * u, s * 0.49f * u, -0.58f * u, s * 0.22f * u, -0.42f * u, softFill(p.inner))
+                    canvas.restore()
                 }
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, fill(p.fur))
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, fill(p.fur))
                 canvas.save()
                 tmpPath.reset()
-                tmpPath.addCircle(0f, 0.18f * u, 0.62f * u, Path.Direction.CW)
+                tmpRect.set(-headRx, 0.04f * u - headRy, headRx, 0.04f * u + headRy)
+                tmpPath.addOval(tmpRect, Path.Direction.CW)
                 canvas.clipPath(tmpPath)
-                oval(canvas, -0.26f * u, 0.52f * u, 0.34f * u, 0.3f * u, fill(p.muzzle))
-                oval(canvas, 0.26f * u, 0.52f * u, 0.34f * u, 0.3f * u, fill(p.muzzle))
+                oval(canvas, -0.28f * u, 0.40f * u, 0.37f * u, 0.32f * u, fill(p.muzzle))
+                oval(canvas, 0.28f * u, 0.40f * u, 0.37f * u, 0.32f * u, fill(p.muzzle))
                 canvas.restore()
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, outline)
-                drawBlush(canvas, u, 0.42f, 0.3f)
-                drawEyePair(canvas, 0.25f * u, 0.08f * u, 0.075f * u, eyes, false)
-                oval(canvas, 0f, 0.31f * u, 0.07f * u, 0.05f * u, fill(inkColor))
-                drawMouth(canvas, 0f, 0.37f * u, 0.08f * u, eyes)
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, outline)
+                drawBlush(canvas, u, 0.45f, 0.19f)
+                drawEyePair(canvas, 0.26f * u, -0.01f * u, 0.095f * u, eyes, onDark = false)
+                oval(canvas, 0f, 0.20f * u, 0.075f * u, 0.052f * u, fill(inkColor))
+                drawMouth(canvas, 0f, 0.27f * u, 0.085f * u, eyes)
             }
 
             "panda" -> {
-                for (s in floatArrayOf(-1f, 1f)) canvas.drawCircle(s * 0.44f * u, -0.3f * u, 0.21f * u, fill(p.inner))
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, fill(p.fur))
-                canvas.drawCircle(0f, 0.18f * u, 0.62f * u, stroke(0x33000000, u * 0.035f))
                 for (s in floatArrayOf(-1f, 1f)) {
                     canvas.save()
-                    canvas.rotate(s * 25f, s * 0.25f * u, 0.12f * u)
-                    oval(canvas, s * 0.25f * u, 0.12f * u, 0.13f * u, 0.17f * u, fill(p.inner))
+                    canvas.rotate(s * earBob * 0.5f, s * 0.44f * u, -0.34f * u)
+                    canvas.drawCircle(s * 0.48f * u, -0.40f * u, 0.22f * u, fill(p.inner))
                     canvas.restore()
                 }
-                drawBlush(canvas, u, 0.44f, 0.36f)
-                drawEyePair(canvas, 0.25f * u, 0.11f * u, 0.07f * u, eyes, true)
-                oval(canvas, 0f, 0.3f * u, 0.07f * u, 0.05f * u, fill(p.inner))
-                drawMouth(canvas, 0f, 0.36f * u, 0.08f * u, eyes)
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, fill(p.fur))
+                oval(canvas, 0f, 0.04f * u, headRx, headRy, outline)
+                for (s in floatArrayOf(-1f, 1f)) {
+                    canvas.save()
+                    canvas.rotate(s * 24f, s * 0.27f * u, 0.02f * u)
+                    oval(canvas, s * 0.27f * u, 0.02f * u, 0.15f * u, 0.19f * u, fill(p.inner))
+                    canvas.restore()
+                }
+                drawBlush(canvas, u, 0.46f, 0.24f)
+                drawEyePair(canvas, 0.27f * u, 0.01f * u, 0.085f * u, eyes, onDark = true)
+                oval(canvas, 0f, 0.19f * u, 0.075f * u, 0.052f * u, fill(p.inner))
+                drawMouth(canvas, 0f, 0.26f * u, 0.085f * u, eyes)
             }
 
             else -> { // bunny
                 for (s in floatArrayOf(-1f, 1f)) {
                     canvas.save()
-                    canvas.rotate(s * 10f, s * 0.22f * u, -0.3f * u)
-                    oval(canvas, s * 0.22f * u, -0.52f * u, 0.15f * u, 0.36f * u, fill(p.fur))
-                    oval(canvas, s * 0.22f * u, -0.52f * u, 0.15f * u, 0.36f * u, outline)
-                    oval(canvas, s * 0.22f * u, -0.49f * u, 0.075f * u, 0.26f * u, fill(p.inner))
+                    canvas.rotate(s * (11f + earBob), s * 0.24f * u, -0.40f * u)
+                    oval(canvas, s * 0.24f * u, -0.68f * u, 0.165f * u, 0.39f * u, fill(p.fur))
+                    oval(canvas, s * 0.24f * u, -0.68f * u, 0.165f * u, 0.39f * u, outline)
+                    oval(canvas, s * 0.24f * u, -0.65f * u, 0.085f * u, 0.28f * u, fill(p.inner))
                     canvas.restore()
                 }
-                canvas.drawCircle(0f, 0.2f * u, 0.6f * u, fill(p.fur))
-                canvas.drawCircle(0f, 0.2f * u, 0.6f * u, outline)
-                drawBlush(canvas, u, 0.38f, 0.36f)
-                drawEyePair(canvas, 0.24f * u, 0.15f * u, 0.075f * u, eyes, false)
-                oval(canvas, 0f, 0.3f * u, 0.055f * u, 0.04f * u, fill(0xFFFF8FA3.toInt()))
-                drawMouth(canvas, 0f, 0.34f * u, 0.08f * u, eyes)
+                oval(canvas, 0f, 0.05f * u, headRx * 0.98f, headRy * 0.98f, fill(p.fur))
+                oval(canvas, 0f, 0.05f * u, headRx * 0.98f, headRy * 0.98f, outline)
+                drawBlush(canvas, u, 0.42f, 0.22f)
+                drawEyePair(canvas, 0.25f * u, 0.03f * u, 0.095f * u, eyes, onDark = false)
+                oval(canvas, 0f, 0.19f * u, 0.06f * u, 0.044f * u, fill(0xFFFF8FA3.toInt()))
+                drawMouth(canvas, 0f, 0.24f * u, 0.085f * u, eyes)
             }
         }
     }
 
     private fun drawBlush(canvas: Canvas, u: Float, x: Float, y: Float) {
         val paint = fill(blushColor)
-        oval(canvas, -x * u, y * u, 0.13f * u, 0.075f * u, paint)
-        oval(canvas, x * u, y * u, 0.13f * u, 0.075f * u, paint)
+        oval(canvas, -x * u, y * u, 0.145f * u, 0.082f * u, paint)
+        oval(canvas, x * u, y * u, 0.145f * u, 0.082f * u, paint)
     }
 
     private fun drawEyePair(canvas: Canvas, dx: Float, y: Float, e: Float, style: EyeStyle, onDark: Boolean) {
@@ -998,40 +1391,43 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private fun drawEye(canvas: Canvas, x: Float, y: Float, e: Float, style: EyeStyle, isLeft: Boolean, onDark: Boolean) {
         val ink = if (onDark) Color.WHITE else inkColor
-        val line = stroke(ink, e * 0.55f)
+        val line = stroke(ink, e * 0.50f)
         when (style) {
             EyeStyle.NORMAL, EyeStyle.WORRIED -> {
-                val gazeX = if (activeGesture == IdleGesture.LOOK_AROUND) {
-                    e * 0.42f * sin(gestureT * (2 * PI).toFloat())
+                val gazeX = if (!isDragging && activeGesture == IdleGesture.LOOK_AROUND) {
+                    e * 0.52f * sin(gestureT * (2 * PI).toFloat())
                 } else {
                     0f
                 }
                 if (onDark) {
                     canvas.drawCircle(x, y, e, fill(Color.WHITE))
-                    canvas.drawCircle(x + gazeX, y + e * 0.1f, e * 0.6f, fill(inkColor))
-                    canvas.drawCircle(x + gazeX - e * 0.22f, y - e * 0.18f, e * 0.24f, fill(Color.WHITE))
+                    canvas.drawCircle(x + gazeX * 0.65f, y + e * 0.08f, e * 0.62f, fill(inkColor))
+                    // Glossy double highlights
+                    canvas.drawCircle(x + gazeX * 0.75f - e * 0.22f, y - e * 0.22f, e * 0.28f, fill(Color.WHITE))
+                    canvas.drawCircle(x + gazeX * 0.55f + e * 0.22f, y + e * 0.24f, e * 0.14f, fill(Color.WHITE))
                 } else {
                     canvas.drawCircle(x + gazeX * 0.45f, y, e, fill(inkColor))
-                    canvas.drawCircle(x + gazeX * 0.75f - e * 0.3f, y - e * 0.35f, e * 0.38f, fill(Color.WHITE))
+                    // Glossy double highlights
+                    canvas.drawCircle(x + gazeX * 0.78f - e * 0.28f, y - e * 0.32f, e * 0.38f, fill(Color.WHITE))
                     canvas.drawCircle(x + gazeX * 0.55f + e * 0.28f, y + e * 0.28f, e * 0.18f, fill(Color.WHITE))
                 }
                 if (style == EyeStyle.WORRIED) {
-                    val s = if (isLeft) 1f else -1f // inner end is toward the center
-                    canvas.drawLine(x - s * e, y - e * 1.7f, x + s * e * 0.9f, y - e * 2.4f, stroke(ink, e * 0.4f))
+                    val s = if (isLeft) 1f else -1f
+                    canvas.drawLine(x - s * e, y - e * 1.55f, x + s * e * 0.9f, y - e * 2.15f, stroke(ink, e * 0.38f))
                 }
             }
 
             EyeStyle.HAPPY -> {
                 tmpPath.reset()
-                tmpPath.moveTo(x - e, y + e * 0.3f)
-                tmpPath.quadTo(x, y - e * 1.1f, x + e, y + e * 0.3f)
+                tmpPath.moveTo(x - e, y + e * 0.28f)
+                tmpPath.quadTo(x, y - e * 1.05f, x + e, y + e * 0.28f)
                 canvas.drawPath(tmpPath, line)
             }
 
             EyeStyle.CLOSED -> {
                 tmpPath.reset()
                 tmpPath.moveTo(x - e, y - e * 0.1f)
-                tmpPath.quadTo(x, y + e * 0.9f, x + e, y - e * 0.1f)
+                tmpPath.quadTo(x, y + e * 0.85f, x + e, y - e * 0.1f)
                 canvas.drawPath(tmpPath, line)
             }
 
@@ -1040,16 +1436,16 @@ class AvatarBubbleView(context: Context) : View(context) {
             EyeStyle.EXCITED -> {
                 val s = if (isLeft) 1f else -1f
                 tmpPath.reset()
-                tmpPath.moveTo(x - s * e * 0.8f, y - e * 0.8f)
-                tmpPath.lineTo(x + s * e * 0.7f, y)
-                tmpPath.lineTo(x - s * e * 0.8f, y + e * 0.8f)
+                tmpPath.moveTo(x - s * e * 0.78f, y - e * 0.78f)
+                tmpPath.lineTo(x + s * e * 0.68f, y)
+                tmpPath.lineTo(x - s * e * 0.78f, y + e * 0.78f)
                 canvas.drawPath(tmpPath, line)
             }
 
             EyeStyle.TIRED -> {
                 tmpRect.set(x - e, y - e, x + e, y + e)
                 canvas.drawArc(tmpRect, 0f, 180f, true, fill(if (onDark) Color.WHITE else inkColor))
-                canvas.drawLine(x - e * 1.1f, y, x + e * 1.1f, y, stroke(ink, e * 0.4f))
+                canvas.drawLine(x - e * 1.08f, y, x + e * 1.08f, y, stroke(ink, e * 0.38f))
             }
         }
     }
@@ -1057,7 +1453,7 @@ class AvatarBubbleView(context: Context) : View(context) {
     private fun drawMouth(canvas: Canvas, x: Float, y: Float, w: Float, eyes: EyeStyle) {
         when (eyes) {
             EyeStyle.HAPPY, EyeStyle.EXCITED -> {
-                tmpRect.set(x - w * 0.8f, y - w * 0.5f, x + w * 0.8f, y + w * 1.0f)
+                tmpRect.set(x - w * 0.8f, y - w * 0.45f, x + w * 0.8f, y + w * 1.0f)
                 canvas.drawArc(tmpRect, 0f, 180f, true, fill(0xFFFF7A93.toInt()))
             }
 
@@ -1076,12 +1472,29 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
-    // ---------------------------------------------------------------- badges
+    private fun drawIdleSparkle(canvas: Canvas, u: Float) {
+        if (isDragging || tapElapsedMs >= 0f) return
+        if (activeGesture != IdleGesture.HAPPY_HOP && activeGesture != IdleGesture.WIGGLE && activeGesture != IdleGesture.COZY_STRETCH) {
+            return
+        }
+        val g = gestureT.coerceIn(0f, 1f)
+        val alpha = (sin(g * PI.toFloat()) * 235f).roundToInt().coerceIn(0, 255)
+        val sy = -1.02f * u - dp(9f) * g
+        val sx = if (activeGesture == IdleGesture.WIGGLE) -0.72f * u else 0.72f * u
+        if (activeGesture == IdleGesture.HAPPY_HOP) {
+            drawHeart(canvas, sx, sy, dp(8.5f), fill(0xFFFF8FAB.toInt()).apply { this.alpha = alpha })
+        } else {
+            textPaint.textSize = sp(11.5f)
+            textPaint.color = 0xFFFFB84D.toInt()
+            textPaint.alpha = alpha
+            canvas.drawText("✦", sx, sy, textPaint)
+            textPaint.alpha = 255
+        }
+    }
 
-    private fun drawBadges(canvas: Canvas, r: Float) {
-        val diag = r * 0.72f
+    // ---------------------------------------------------------------- micro-pill below feet
 
-        // mood / reaction emoji badge (top-right)
+    private fun drawMicroPill(canvas: Canvas, cx: Float, pcy: Float) {
         val emoji = state.moodEmoji ?: when (state.reaction) {
             "driving" -> "🚗"
             "walking" -> "👟"
@@ -1089,51 +1502,81 @@ class AvatarBubbleView(context: Context) : View(context) {
             "buzzed" -> "📳"
             else -> null
         }
+        val level = state.batteryLevel
+        if (emoji == null && level == null) return
+
+        val padX = dp(5.5f)
+        val pillH = dp(15.5f)
+        val gap = dp(3f)
+
+        var contentW = 0f
+        var emojiW = 0f
         if (emoji != null) {
-            val br = dp(11f)
-            canvas.drawCircle(diag, -diag, br, fill(Color.WHITE))
-            canvas.drawCircle(diag, -diag, br, stroke(ringColor(), dp(1.3f)))
-            drawCenteredText(canvas, emoji, diag, -diag, sp(12f), inkColor)
+            textPaint.textSize = sp(10f)
+            emojiW = textPaint.measureText(emoji)
+            contentW += emojiW
         }
 
-        // friend circle member count badge (top-left)
-        val count = state.memberCount
-        if (state.isCircle && count != null && count > 0) {
-            val br = dp(9f)
-            canvas.drawCircle(-diag, -diag, br, fill(0xFF4CC9A4.toInt()))
-            canvas.drawCircle(-diag, -diag, br, stroke(Color.WHITE, dp(1.5f)))
-            drawCenteredText(canvas, if (count > 9) "9+" else count.toString(), -diag, -diag, sp(9.5f), Color.WHITE)
-        }
-
-        // battery pill (bottom center)
-        val level = state.batteryLevel ?: return
-        val color = batteryColor(level)
-        val label = (if (state.isCharging) "⚡" else "") + "$level%"
-        textPaint.textSize = sp(9.5f)
-        val textW = textPaint.measureText(label)
         val iconW = dp(10f)
         val iconH = dp(5.5f)
-        val gap = dp(3f)
-        val padX = dp(5f)
-        val pillH = dp(15f)
-        val pillW = padX * 2 + iconW + gap + textW
-        val pcy = r + dp(1f)
-        tmpRect.set(-pillW / 2f, pcy - pillH / 2f, pillW / 2f, pcy + pillH / 2f)
-        canvas.drawRoundRect(tmpRect, pillH / 2f, pillH / 2f, fill(Color.WHITE))
-        val pulse = if (state.isCharging || level <= 15) 0.55f + 0.45f * abs(sin(loopT * PI.toFloat() * 2f)) else 1f
+        var label = ""
+        var textW = 0f
+        if (level != null) {
+            if (emoji != null) contentW += dp(4f)
+            label = (if (state.isCharging) "⚡" else "") + "$level%"
+            textPaint.textSize = sp(9.2f)
+            textW = textPaint.measureText(label)
+            contentW += iconW + gap + textW
+        }
+
+        val pillW = max(dp(22f), padX * 2f + contentW)
+        val left = cx - pillW / 2f
+        tmpRect.set(left, pcy - pillH / 2f, left + pillW, pcy + pillH / 2f)
+
+        // Subtle pill shadow + crisp white capsule
+        tmpRect2.set(tmpRect.left, tmpRect.top + dp(1f), tmpRect.right, tmpRect.bottom + dp(1f))
+        canvas.drawRoundRect(tmpRect2, pillH / 2f, pillH / 2f, fill(0x18000000))
+        canvas.drawRoundRect(tmpRect, pillH / 2f, pillH / 2f, fill(0xF5FFFFFF.toInt()))
+
+        val borderColor = when {
+            state.reaction == "sos" -> sosRed
+            level != null -> batteryColor(level)
+            else -> ringColor()
+        }
+        val pulse = if (level != null && (state.isCharging || level <= 15)) {
+            0.55f + 0.45f * abs(sin(loopT * PI.toFloat() * 2f))
+        } else {
+            1f
+        }
         canvas.drawRoundRect(
-            tmpRect, pillH / 2f, pillH / 2f,
-            stroke(color, dp(1.2f)).apply { alpha = (255 * pulse).roundToInt() },
+            tmpRect,
+            pillH / 2f,
+            pillH / 2f,
+            stroke(borderColor, dp(1.15f)).apply { alpha = (255 * pulse).roundToInt() },
         )
-        // mini battery icon
-        val ix = -pillW / 2f + padX
-        tmpRect.set(ix, pcy - iconH / 2f, ix + iconW - dp(1.5f), pcy + iconH / 2f)
-        canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), stroke(0xFF7A6B78.toInt(), dp(1f)))
-        val fillW = (tmpRect.width() - dp(2f)) * (level / 100f).coerceIn(0.08f, 1f)
-        val inset = RectF(tmpRect.left + dp(1f), tmpRect.top + dp(1f), tmpRect.left + dp(1f) + fillW, tmpRect.bottom - dp(1f))
-        canvas.drawRect(inset, fill(color))
-        canvas.drawRect(ix + iconW - dp(1.5f), pcy - dp(1.3f), ix + iconW - dp(0.3f), pcy + dp(1.3f), fill(0xFF7A6B78.toInt()))
-        drawCenteredText(canvas, label, ix + iconW + gap + textW / 2f, pcy, sp(9.5f), darken(color, 0.8f))
+
+        var cursorX = left + padX
+        if (emoji != null) {
+            drawCenteredText(canvas, emoji, cursorX + emojiW / 2f, pcy, sp(10f), inkColor)
+            cursorX += emojiW + dp(4f)
+        }
+
+        if (level != null) {
+            val bColor = batteryColor(level)
+            tmpRect.set(cursorX, pcy - iconH / 2f, cursorX + iconW - dp(1.5f), pcy + iconH / 2f)
+            canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), stroke(0xFF7A6B78.toInt(), dp(1f)))
+            val fillW = (tmpRect.width() - dp(2f)) * (level / 100f).coerceIn(0.08f, 1f)
+            tmpRect2.set(tmpRect.left + dp(1f), tmpRect.top + dp(1f), tmpRect.left + dp(1f) + fillW, tmpRect.bottom - dp(1f))
+            canvas.drawRect(tmpRect2, fill(bColor))
+            canvas.drawRect(
+                cursorX + iconW - dp(1.5f),
+                pcy - dp(1.3f),
+                cursorX + iconW - dp(0.3f),
+                pcy + dp(1.3f),
+                fill(0xFF7A6B78.toInt()),
+            )
+            drawCenteredText(canvas, label, cursorX + iconW + gap + textW / 2f, pcy, sp(9.2f), darken(bColor, 0.8f))
+        }
     }
 
     private fun drawCenteredText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
@@ -1144,23 +1587,23 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, textPaint)
     }
 
-    private fun drawSleepyZ(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+    private fun drawSleepyZ(canvas: Canvas, cx: Float, cy: Float, u: Float) {
         for ((i, phase) in floatArrayOf(0f, 0.5f).withIndex()) {
             val p = (loopT + phase) % 1f
             textPaint.textSize = sp(if (i == 0) 11f else 9f)
             textPaint.color = 0xFF8F86C9.toInt()
             textPaint.alpha = ((1f - p) * 255).roundToInt()
-            canvas.drawText("z", cx + r * 0.7f + p * dp(6f), cy - r * 0.75f - p * dp(14f), textPaint)
+            canvas.drawText("z", cx + u * 0.75f + p * dp(6f), cy - u * 0.85f - p * dp(14f), textPaint)
         }
         textPaint.alpha = 255
     }
 
-    private fun drawHearts(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+    private fun drawHearts(canvas: Canvas, cx: Float, cy: Float, u: Float) {
         if (tapElapsedMs < 0f || hearts.isEmpty()) return
-        val startY = cy - r * 0.6f
+        val startY = cy - u * 0.85f
         val rise = dp(34f)
         for (h in hearts) {
-            val p = ((tapElapsedMs - h.delayMs) / HEART_LIFE_MS)
+            val p = (tapElapsedMs - h.delayMs) / HEART_LIFE_MS
             if (p <= 0f || p >= 1f) continue
             val eased = 1f - (1f - p) * (1f - p)
             val x = cx + h.dx + h.drift * sin(p * PI.toFloat())
@@ -1227,7 +1670,10 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.drawPath(speechPath, fill(0x1F000000).apply { this.alpha = (alpha * 0x1F) / 255 })
         canvas.restore()
         canvas.drawPath(speechPath, fill(Color.WHITE).apply { this.alpha = alpha })
-        canvas.drawPath(speechPath, stroke(if (state.reaction == "sos") sosRed else ringColor(), dp(1.6f)).apply { this.alpha = alpha })
+        canvas.drawPath(
+            speechPath,
+            stroke(if (state.reaction == "sos") sosRed else ringColor(), dp(1.6f)).apply { this.alpha = alpha },
+        )
         speechTextPaint.alpha = alpha
         canvas.save()
         canvas.translate(speechRect.left + (speechRect.width() - layout.width) / 2f, speechRect.top + speechPadV)
@@ -1242,6 +1688,5 @@ class AvatarBubbleView(context: Context) : View(context) {
         private const val TAP_TOTAL_MS = 1300f
         private const val HEART_LIFE_MS = 800f
         private const val MAX_SPEECH_CHARS = 140
-        private val LOOP_REACTIONS = setOf("sleepy", "walking", "driving", "buzzed", "sos", "charging", "low_battery")
     }
 }

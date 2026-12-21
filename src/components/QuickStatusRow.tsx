@@ -1,8 +1,5 @@
 import React, { useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,7 +18,6 @@ import {
   cozyColors,
   cozyRadii,
   cozyShadows,
-  cozySpacing,
   getGroupAccent,
 } from '../theme/cozyTheme';
 
@@ -35,212 +31,187 @@ export interface QuickStatusRowProps {
   onClearStatus?: () => void;
 }
 
-export const QuickStatusRow: React.FC<QuickStatusRowProps> = ({
-  activePresetKey = null,
-  activeMessage = null,
-  activeEmoji = null,
-  groupType = 'partner',
-  onSelectPreset,
-  onSendCustomStatus,
-  onClearStatus,
-}) => {
-  const accent = getGroupAccent(groupType);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [customText, setCustomText] = useState('');
-  const [selectedEmoji, setSelectedEmoji] = useState(CUSTOM_STATUS_EMOJIS[0]);
+export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
+  ({
+    activePresetKey = null,
+    activeMessage = null,
+    activeEmoji = null,
+    groupType = 'partner',
+    onSelectPreset,
+    onSendCustomStatus,
+    onClearStatus,
+  }) => {
+    const accent = getGroupAccent(groupType);
+    const [customText, setCustomText] = useState('');
+    const [selectedEmoji, setSelectedEmoji] = useState(
+      activeEmoji ?? CUSTOM_STATUS_EMOJIS[0],
+    );
+    const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
-  const handleOpenModal = () => {
-    setCustomText(activePresetKey ? '' : activeMessage ?? '');
-    setSelectedEmoji(activeEmoji ?? CUSTOM_STATUS_EMOJIS[0]);
-    setModalVisible(true);
-  };
+    const canSend = customText.trim().length > 0;
 
-  const handleSubmitCustom = () => {
-    const trimmed = customText.trim().slice(0, MAX_CUSTOM_STATUS_LENGTH);
-    if (!trimmed) return;
-    onSendCustomStatus(trimmed, selectedEmoji);
-    setModalVisible(false);
-    setCustomText('');
-  };
+    const handleSubmitCustom = () => {
+      const trimmed = customText.trim().slice(0, MAX_CUSTOM_STATUS_LENGTH);
+      if (!trimmed) return;
+      onSendCustomStatus(trimmed, selectedEmoji);
+      setCustomText('');
+      setEmojiPickerOpen(false);
+    };
 
-  return (
-    <View style={styles.wrapper}>
-      <View style={styles.headerRow}>
-        <Text style={styles.sectionLabel}>💬 Quick Status</Text>
-        {!!activeMessage && onClearStatus && (
-          <Pressable onPress={onClearStatus} style={styles.clearBtn}>
-            <Text style={styles.clearBtnText}>Clear</Text>
-          </Pressable>
+    return (
+      <View style={styles.wrapper}>
+        <View style={styles.headerRow}>
+          <Text style={styles.sectionLabel}>💬 Quick Status</Text>
+          {!!activeMessage && onClearStatus && (
+            <Pressable onPress={onClearStatus} style={styles.clearBtn}>
+              <Text style={styles.clearBtnText}>Clear</Text>
+            </Pressable>
+          )}
+        </View>
+
+        {!!activeMessage && (
+          <View
+            style={[
+              styles.activeBanner,
+              { backgroundColor: accent.soft, borderColor: accent.primary },
+            ]}
+          >
+            <Text style={styles.activeBannerText}>
+              Your status: {activeEmoji ? `${activeEmoji} ` : ''}
+              {activeMessage}
+            </Text>
+          </View>
         )}
-      </View>
 
-      {!!activeMessage && (
+        {/* Prominent Inline Custom Status Composer */}
         <View
           style={[
-            styles.activeBanner,
-            { backgroundColor: accent.soft, borderColor: accent.primary },
+            styles.composerBar,
+            { borderColor: emojiPickerOpen ? accent.primary : cozyColors.borderStrong },
           ]}
-        >
-          <Text style={styles.activeBannerText}>
-            Your status: {activeEmoji ? `${activeEmoji} ` : ''}
-            {activeMessage}
-          </Text>
-        </View>
-      )}
-
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipsRow}
-      >
-        {QUICK_STATUS_PRESETS.map((preset) => {
-          const isActive = activePresetKey === preset.key;
-          return (
-            <Pressable
-              key={preset.key}
-              onPress={() => onSelectPreset(preset)}
-              style={({ pressed }) => [
-                styles.chip,
-                {
-                  backgroundColor: isActive ? accent.primary : preset.tint,
-                  borderColor: isActive ? accent.deep : cozyColors.border,
-                  transform: [{ scale: pressed ? 0.96 : 1 }],
-                },
-              ]}
-            >
-              <Text style={styles.chipEmoji}>{preset.emoji}</Text>
-              <Text
-                style={[
-                  styles.chipLabel,
-                  isActive && styles.chipLabelActive,
-                ]}
-              >
-                {preset.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-
-        <Pressable
-          onPress={handleOpenModal}
-          style={({ pressed }) => [
-            styles.chip,
-            styles.customChip,
-            { transform: [{ scale: pressed ? 0.96 : 1 }] },
-          ]}
-        >
-          <Text style={styles.chipEmoji}>✏️</Text>
-          <Text style={styles.chipLabel}>+ Custom</Text>
-        </Pressable>
-      </ScrollView>
-
-      {/* Custom Status Modal */}
-      <Modal
-        visible={modalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
         >
           <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setModalVisible(false)}
+            onPress={() => setEmojiPickerOpen((prev) => !prev)}
+            accessibilityLabel="Choose status emoji"
+            style={({ pressed }) => [
+              styles.emojiTrigger,
+              emojiPickerOpen && {
+                backgroundColor: accent.soft,
+                borderColor: accent.primary,
+              },
+              { transform: [{ scale: pressed ? 0.94 : 1 }] },
+            ]}
+          >
+            <Text style={styles.emojiTriggerText}>{selectedEmoji}</Text>
+          </Pressable>
+
+          <TextInput
+            value={customText}
+            onChangeText={(val) =>
+              setCustomText(val.slice(0, MAX_CUSTOM_STATUS_LENGTH))
+            }
+            placeholder="Write whatever you want..."
+            placeholderTextColor={cozyColors.textMuted}
+            maxLength={MAX_CUSTOM_STATUS_LENGTH}
+            returnKeyType="send"
+            onSubmitEditing={handleSubmitCustom}
+            style={styles.composerInput}
           />
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>✨ Custom Status</Text>
-            <Text style={styles.modalSubtitle}>
-              Pops up as a cute speech bubble for your{' '}
-              {groupType === 'partner' ? 'partner' : 'friend circle'}.
-            </Text>
 
-            {/* Emoji picker row */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.emojiRow}
+          <Pressable
+            disabled={!canSend}
+            onPress={handleSubmitCustom}
+            style={({ pressed }) => [
+              styles.sendBtn,
+              {
+                backgroundColor: canSend
+                  ? accent.primary
+                  : cozyColors.surfaceMuted,
+                transform: [{ scale: pressed && canSend ? 0.95 : 1 }],
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.sendBtnText,
+                !canSend && styles.sendBtnTextDisabled,
+              ]}
             >
-              {CUSTOM_STATUS_EMOJIS.map((emoji) => {
-                const chosen = emoji === selectedEmoji;
-                return (
-                  <Pressable
-                    key={emoji}
-                    onPress={() => setSelectedEmoji(emoji)}
-                    style={[
-                      styles.emojiPill,
-                      chosen && {
-                        backgroundColor: accent.soft,
-                        borderColor: accent.primary,
-                      },
-                    ]}
-                  >
-                    <Text style={styles.emojiOption}>{emoji}</Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-
-            {/* Status text input */}
-            <View style={styles.inputBox}>
-              <Text style={styles.inputEmojiPreview}>{selectedEmoji}</Text>
-              <TextInput
-                value={customText}
-                onChangeText={(val) =>
-                  setCustomText(val.slice(0, MAX_CUSTOM_STATUS_LENGTH))
-                }
-                placeholder="Grabbing iced matcha, want one?"
-                placeholderTextColor={cozyColors.textMuted}
-                maxLength={MAX_CUSTOM_STATUS_LENGTH}
-                multiline
-                style={styles.textInput}
-                autoFocus
-              />
-            </View>
-
-            <Text style={styles.charCounter}>
-              {customText.length} / {MAX_CUSTOM_STATUS_LENGTH}
+              Send
             </Text>
+          </Pressable>
+        </View>
 
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setModalVisible(false)}
-                style={styles.cancelBtn}
-              >
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                disabled={customText.trim().length === 0}
-                onPress={handleSubmitCustom}
-                style={[
-                  styles.saveBtn,
-                  {
-                    backgroundColor:
-                      customText.trim().length > 0
-                        ? accent.primary
-                        : cozyColors.surfaceMuted,
-                  },
-                ]}
-              >
-                <Text
+        {emojiPickerOpen && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.emojiStrip}
+          >
+            {CUSTOM_STATUS_EMOJIS.map((emoji) => {
+              const chosen = emoji === selectedEmoji;
+              return (
+                <Pressable
+                  key={emoji}
+                  onPress={() => {
+                    setSelectedEmoji(emoji);
+                    setEmojiPickerOpen(false);
+                  }}
                   style={[
-                    styles.saveBtnText,
-                    customText.trim().length === 0 && {
-                      color: cozyColors.textMuted,
+                    styles.emojiPill,
+                    chosen && {
+                      backgroundColor: accent.soft,
+                      borderColor: accent.primary,
                     },
                   ]}
                 >
-                  Share Status
+                  <Text style={styles.emojiOption}>{emoji}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+
+        {/* 5 One-Tap Preset Shortcuts */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipsRow}
+        >
+          {QUICK_STATUS_PRESETS.map((preset) => {
+            const isActive = activePresetKey === preset.key;
+            return (
+              <Pressable
+                key={preset.key}
+                onPress={() => onSelectPreset(preset)}
+                style={({ pressed }) => [
+                  styles.chip,
+                  {
+                    backgroundColor: isActive ? accent.primary : preset.tint,
+                    borderColor: isActive ? accent.deep : cozyColors.border,
+                    transform: [{ scale: pressed ? 0.96 : 1 }],
+                  },
+                ]}
+              >
+                <Text style={styles.chipEmoji}>{preset.emoji}</Text>
+                <Text
+                  style={[
+                    styles.chipLabel,
+                    isActive && styles.chipLabelActive,
+                  ]}
+                >
+                  {preset.label}
                 </Text>
               </Pressable>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-    </View>
-  );
-};
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
+  },
+);
+
+QuickStatusRow.displayName = 'QuickStatusRow';
 
 const styles = StyleSheet.create({
   wrapper: {
@@ -279,6 +250,72 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: cozyColors.text,
   },
+  composerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: cozyColors.surface,
+    borderRadius: cozyRadii.pill,
+    borderWidth: 1.5,
+    borderColor: cozyColors.borderStrong,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    gap: 8,
+    ...cozyShadows.soft,
+  },
+  emojiTrigger: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: cozyColors.canvas,
+    borderWidth: 1,
+    borderColor: cozyColors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emojiTriggerText: {
+    fontSize: 17,
+  },
+  composerInput: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: cozyColors.text,
+    paddingVertical: 6,
+    paddingHorizontal: 2,
+  },
+  sendBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: cozyRadii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  sendBtnTextDisabled: {
+    color: cozyColors.textMuted,
+  },
+  emojiStrip: {
+    gap: 6,
+    paddingVertical: 2,
+    paddingHorizontal: 2,
+  },
+  emojiPill: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: cozyColors.surface,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emojiOption: {
+    fontSize: 17,
+  },
   chipsRow: {
     gap: 8,
     paddingVertical: 2,
@@ -293,11 +330,6 @@ const styles = StyleSheet.create({
     gap: 6,
     ...cozyShadows.soft,
   },
-  customChip: {
-    backgroundColor: cozyColors.surface,
-    borderStyle: 'dashed',
-    borderColor: cozyColors.borderStrong,
-  },
   chipEmoji: {
     fontSize: 14,
   },
@@ -307,106 +339,6 @@ const styles = StyleSheet.create({
     color: cozyColors.text,
   },
   chipLabelActive: {
-    color: cozyColors.text,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: cozyColors.scrim,
-    justifyContent: 'center',
-    padding: cozySpacing.lg,
-  },
-  modalCard: {
-    backgroundColor: cozyColors.surface,
-    borderRadius: cozyRadii.card,
-    padding: cozySpacing.lg,
-    gap: 12,
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
-    ...cozyShadows.floating,
-  },
-  modalTitle: {
-    fontSize: 19,
-    fontWeight: '800',
-    color: cozyColors.text,
-  },
-  modalSubtitle: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: cozyColors.textSecondary,
-  },
-  emojiRow: {
-    gap: 8,
-    paddingVertical: 4,
-  },
-  emojiPill: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: cozyColors.canvas,
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emojiOption: {
-    fontSize: 19,
-  },
-  inputBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: cozyColors.canvas,
-    borderRadius: cozyRadii.md,
-    borderWidth: 1.5,
-    borderColor: cozyColors.borderStrong,
-    padding: 12,
-    gap: 8,
-    minHeight: 84,
-  },
-  inputEmojiPreview: {
-    fontSize: 20,
-    marginTop: 2,
-  },
-  textInput: {
-    flex: 1,
-    fontSize: 14.5,
-    fontWeight: '600',
-    color: cozyColors.text,
-    padding: 0,
-    textAlignVertical: 'top',
-  },
-  charCounter: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: cozyColors.textMuted,
-    textAlign: 'right',
-    marginTop: -6,
-  },
-  modalActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 4,
-  },
-  cancelBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: cozyRadii.md,
-    backgroundColor: cozyColors.surfaceMuted,
-    alignItems: 'center',
-  },
-  cancelBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: cozyColors.textSecondary,
-  },
-  saveBtn: {
-    flex: 1.4,
-    paddingVertical: 12,
-    borderRadius: cozyRadii.md,
-    alignItems: 'center',
-  },
-  saveBtnText: {
-    fontSize: 14,
-    fontWeight: '800',
     color: cozyColors.text,
   },
 });

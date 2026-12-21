@@ -37,6 +37,7 @@ export interface SettingsScreenProps {
   partnerName?: string | null;
   circleName?: string | null;
   overlayPermissionGranted?: boolean;
+  batteryOptimizationIgnored?: boolean;
   onToggleFloatingPartner: (enabled: boolean) => void;
   onToggleFloatingFriends: (enabled: boolean) => void;
   onToggleShareWithPartner: (shareEnabled: boolean) => void;
@@ -45,6 +46,7 @@ export interface SettingsScreenProps {
   onChangeFriendAvatar: (avatar: AvatarConfig) => void;
   onChangeDistanceUnit: (unit: DistanceUnit) => void;
   onRequestOverlayPermission?: () => void;
+  onRequestBatteryOptimization?: () => void;
   onOpenPairing?: (tab: 'partner' | 'friends') => void;
   onUnpairPartner: () => void | Promise<void>;
   onLeaveCircle: () => void | Promise<void>;
@@ -57,6 +59,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   partnerName = null,
   circleName = null,
   overlayPermissionGranted = true,
+  batteryOptimizationIgnored = false,
   onToggleFloatingPartner,
   onToggleFloatingFriends,
   onToggleShareWithPartner,
@@ -65,6 +68,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onChangeFriendAvatar,
   onChangeDistanceUnit,
   onRequestOverlayPermission,
+  onRequestBatteryOptimization,
   onOpenPairing,
   onUnpairPartner,
   onLeaveCircle,
@@ -231,6 +235,42 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               thumbColor="#FFFFFF"
             />
           </View>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={onRequestBatteryOptimization}
+            disabled={!onRequestBatteryOptimization}
+            style={styles.toggleRow}
+          >
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>
+                Keep Pet Alive When App Closed
+              </Text>
+              <Text style={styles.toggleSub}>
+                Allow unrestricted battery so floating pets stay active
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.statusPill,
+                batteryOptimizationIgnored
+                  ? styles.statusPillActive
+                  : styles.statusPillAction,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusPillText,
+                  batteryOptimizationIgnored
+                    ? styles.statusPillTextActive
+                    : styles.statusPillTextAction,
+                ]}
+              >
+                {batteryOptimizationIgnored ? 'Active' : 'Tap to allow'}
+              </Text>
+            </View>
+          </Pressable>
         </View>
 
         {/* Independent Pause Sharing Toggles */}
@@ -631,6 +671,30 @@ const styles = StyleSheet.create({
   divider: {
     height: 1,
     backgroundColor: cozyColors.border,
+  },
+  statusPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: cozyRadii.pill,
+    borderWidth: 1,
+  },
+  statusPillActive: {
+    backgroundColor: cozyColors.friendsSoft,
+    borderColor: cozyColors.friends,
+  },
+  statusPillAction: {
+    backgroundColor: cozyColors.warningSoft,
+    borderColor: cozyColors.warning,
+  },
+  statusPillText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  statusPillTextActive: {
+    color: cozyColors.friendsDeep,
+  },
+  statusPillTextAction: {
+    color: '#9A570C',
   },
   avatarCardsRow: {
     flexDirection: 'row',

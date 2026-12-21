@@ -14,6 +14,7 @@ const PLUGIN_NAME = 'with-pawping-floating-avatar';
 const PLUGIN_VERSION = '1.0.0';
 
 const OVERLAY_SERVICE_NAME = 'com.pawping.overlay.FloatingAvatarService';
+const BOOT_RECEIVER_NAME = 'com.pawping.overlay.BootReceiver';
 const OVERLAY_PACKAGE_IMPORT = 'com.pawping.overlay.FloatingAvatarPackage';
 const SPECIAL_USE_PROPERTY = 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE';
 const SPECIAL_USE_EXPLANATION =
@@ -26,10 +27,12 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.VIBRATE',
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.RECEIVE_BOOT_COMPLETED',
 ];
 
 const KOTLIN_SOURCE_FILES = [
   'AvatarBubbleView.kt',
+  'BootReceiver.kt',
   'FloatingAvatarService.kt',
   'FloatingAvatarModule.kt',
   'FloatingAvatarPackage.kt',
@@ -109,6 +112,71 @@ function ensureFloatingAvatarService(androidManifest) {
   }
 }
 
+const BOOT_RECEIVER_ACTIONS = [
+  'android.intent.action.BOOT_COMPLETED',
+  'android.intent.action.MY_PACKAGE_REPLACED',
+];
+
+function ensureBootReceiver(androidManifest) {
+  const mainApplication =
+    AndroidConfig.Manifest.getMainApplicationOrThrow(androidManifest);
+
+  if (!Array.isArray(mainApplication.receiver)) {
+    mainApplication.receiver = [];
+  }
+
+  const receivers = mainApplication.receiver;
+  let receiverEntry = receivers.find(
+    (item) =>
+      item &&
+      item.$ &&
+      (item.$['android:name'] === BOOT_RECEIVER_NAME ||
+        item.$['android:name'] === '.overlay.BootReceiver'),
+  );
+
+  if (!receiverEntry) {
+    receiverEntry = {
+      $: {
+        'android:name': BOOT_RECEIVER_NAME,
+      },
+    };
+    receivers.push(receiverEntry);
+  }
+
+  receiverEntry.$ = {
+    ...receiverEntry.$,
+    'android:name': BOOT_RECEIVER_NAME,
+    'android:enabled': 'true',
+    'android:exported': 'true',
+  };
+
+  if (!Array.isArray(receiverEntry['intent-filter'])) {
+    receiverEntry['intent-filter'] = [];
+  }
+
+  let intentFilter = receiverEntry['intent-filter'][0];
+  if (!intentFilter) {
+    intentFilter = { action: [] };
+    receiverEntry['intent-filter'].push(intentFilter);
+  }
+  if (!Array.isArray(intentFilter.action)) {
+    intentFilter.action = [];
+  }
+
+  for (const actionName of BOOT_RECEIVER_ACTIONS) {
+    const hasAction = intentFilter.action.some(
+      (a) => a && a.$ && a.$['android:name'] === actionName,
+    );
+    if (!hasAction) {
+      intentFilter.action.push({
+        $: {
+          'android:name': actionName,
+        },
+      });
+    }
+  }
+}
+
 function injectFloatingAvatarPackage(contents, language = 'kt') {
   const isJava = language === 'java';
   const importStatement = isJava
@@ -178,6 +246,7 @@ const withFloatingAvatarManifest = (config) =>
   withAndroidManifest(config, (modConfig) => {
     ensureManifestPermissions(modConfig.modResults);
     ensureFloatingAvatarService(modConfig.modResults);
+    ensureBootReceiver(modConfig.modResults);
     return modConfig;
   });
 
