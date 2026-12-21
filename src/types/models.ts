@@ -6,7 +6,9 @@ export type AnimalId =
   | 'duck'
   | 'frog'
   | 'fox'
-  | 'panda';
+  | 'panda'
+  | 'cow'
+  | 'dragon';
 
 export type GroupType = 'partner' | 'circle';
 

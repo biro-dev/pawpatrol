@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -20,7 +21,7 @@ import Svg, {
 } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import { AnimalId, AvatarReaction, GroupType } from '../types/models';
-import { getAnimalMeta } from '../constants/animals';
+import { getAnimalMeta, getMascotSprite } from '../constants/animals';
 import { cozyColors, cozyShadows } from '../theme/cozyTheme';
 
 export interface AnimalAvatarProps {
@@ -876,14 +877,20 @@ export const AnimalAvatar: React.FC<AnimalAvatarProps> = ({
               width: size,
               height: size,
               borderRadius: size / 2,
+              backgroundColor: bgColor,
             },
           ]}
         >
-          <AnimalFaceSvg
-            animal={animal}
-            bgColor={bgColor}
-            reaction={reaction}
-            isHappyTap={isHappyTap}
+          <Image
+            source={getMascotSprite(
+              animal,
+              isHappyTap || reaction === 'tap_happy' || reaction === 'buzzed',
+            )}
+            style={{
+              width: Math.round(size * 0.9),
+              height: Math.round(size * 0.9),
+            }}
+            resizeMode="contain"
           />
         </View>
       </Animated.View>

@@ -303,6 +303,36 @@ const withFloatingAvatarSources = (config) =>
         );
       }
 
+      // Copy illustrated mascot PNG drawables into android/app/src/main/res/drawable-nodpi/
+      const drawableSrcDir = path.join(
+        projectRoot,
+        'android-overlay',
+        'src',
+        'main',
+        'res',
+        'drawable-nodpi',
+      );
+      if (fs.existsSync(drawableSrcDir)) {
+        const drawableTargetDir = path.join(
+          platformProjectRoot,
+          'app',
+          'src',
+          'main',
+          'res',
+          'drawable-nodpi',
+        );
+        fs.mkdirSync(drawableTargetDir, { recursive: true });
+        const pngFiles = fs
+          .readdirSync(drawableSrcDir)
+          .filter((file) => file.endsWith('.png'));
+        for (const png of pngFiles) {
+          fs.copyFileSync(
+            path.join(drawableSrcDir, png),
+            path.join(drawableTargetDir, png),
+          );
+        }
+      }
+
       return modConfig;
     },
   ]);

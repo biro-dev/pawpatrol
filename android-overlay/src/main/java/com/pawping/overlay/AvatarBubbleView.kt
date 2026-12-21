@@ -4,6 +4,8 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.CornerPathEffect
@@ -171,19 +173,24 @@ class AvatarBubbleView(context: Context) : View(context) {
     private fun sp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    /** Base unit for chibi proportions (~28dp). */
-    private val petUnit = dp(28f)
-    private val boxPadH = dp(16f)
+    /** Showcase mascot size (~78dp tall so cel-shading, glowing eyes & toe beans pop cleanly). */
+    private val petUnit = dp(35f)
+    private val mascotSize = dp(78f)
+    private val boxPadH = dp(14f)
     private val heartsHeadroom = dp(20f)
 
-    /** Fixed size of the avatar box (chibi pet + ears/tail room + micro-pill + hearts headroom). */
-    val boxWidth: Int = ceil(petUnit * 2f + boxPadH * 2f).toInt()
-    val boxHeight: Int = ceil(dp(106f)).toInt()
+    /** Fixed size of the avatar box (illustrated mascot + micro-pill + hearts headroom). */
+    val boxWidth: Int = ceil(mascotSize + boxPadH * 2f).toInt()
+    val boxHeight: Int = ceil(mascotSize + heartsHeadroom + dp(26f)).toInt()
 
     /** Character visual center relative to the avatar box origin. */
     val avatarCenterInBoxX: Float get() = boxWidth / 2f
-    val avatarCenterInBoxY: Float get() = heartsHeadroom + dp(34f)
-    val avatarRadius: Float get() = petUnit
+    val avatarCenterInBoxY: Float get() = heartsHeadroom + mascotSize * 0.52f
+    val avatarRadius: Float get() = mascotSize * 0.46f
+
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bitmapCache = HashMap<String, Bitmap?>()
+    private val mascotDstRect = RectF()
 
     // ---------------------------------------------------------------- speech bubble
     private val speechTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -640,35 +647,84 @@ class AvatarBubbleView(context: Context) : View(context) {
         // Alert ripple behind character (SOS / buzzed)
         drawRipple(canvas, cx, cy, u)
 
-        // Soft ground drop shadow beneath the seated feet
+        // Soft ground drop shadow + subtle Partner (blush) / Friend Circle (mint) ambient glow
         val liftRatio = ((-offY) / dp(14f)).coerceIn(0f, 1f)
         val shadowScale = (if (isDragging) 0.55f else 1f) * (1f - 0.28f * liftRatio)
-        val shadowAlpha = ((if (isDragging) 24f else 48f) * (1f - 0.35f * liftRatio)).roundToInt().coerceIn(0, 255)
+        val shadowAlpha = ((if (isDragging) 24f else 54f) * (1f - 0.35f * liftRatio)).roundToInt().coerceIn(0, 255)
+        val baseY = cy + mascotSize * 0.48f
         oval(
             canvas,
             cx + offX * 0.4f,
-            cy + 1.07f * u,
-            0.66f * u * shadowScale,
-            0.16f * u * shadowScale,
+            baseY,
+            mascotSize * 0.36f * shadowScale,
+            dp(6.5f) * shadowScale,
+            fill(ringColor()).apply { alpha = (shadowAlpha * 1.15f).roundToInt().coerceIn(0, 120) },
+        )
+        oval(
+            canvas,
+            cx + offX * 0.4f,
+            baseY + dp(1.5f),
+            mascotSize * 0.28f * shadowScale,
+            dp(4.5f) * shadowScale,
             fill(0xFF3A2E39.toInt()).apply { alpha = shadowAlpha },
         )
 
-        // Draw the full-body seated chibi companion
+        // Draw the illustrated kawaii mascot sprite (with safe fallback to vector chibi)
+        val useHappySprite = tapElapsedMs >= 0f ||
+            state.reaction == "tap_happy" ||
+            state.reaction == "buzzed" ||
+            activeGesture == IdleGesture.HAPPY_HOP ||
+            activeGesture == IdleGesture.WAVE_PAW
+        val sprite = loadMascotBitmap(state.animal, useHappySprite)
+
         canvas.save()
         canvas.translate(cx + offX, cy + offY)
-        canvas.rotate(rot)
-        // Pivot squish/stretch near the seated base so the feet stay grounded
-        canvas.scale(scaleX, scaleY, 0f, 0.92f * u)
-        drawFullBodyChibi(canvas, u, headTilt, earBob, tailWag)
+        canvas.rotate(rot + headTilt * 0.35f)
+        // Pivot squish/stretch at the mascot's seated base so the feet stay grounded
+        canvas.scale(scaleX, scaleY, 0f, mascotSize * 0.44f)
+        if (sprite != null) {
+            val halfS = mascotSize / 2f
+            mascotDstRect.set(-halfS, -halfS, halfS, halfS)
+            canvas.drawBitmap(sprite, null, mascotDstRect, bitmapPaint)
+            // Friend Circle member-count badge tucked neatly at top-right corner
+            if (state.isCircle) {
+                val count = state.memberCount
+                if (count != null && count > 1) {
+                    val cr = dp(8.5f)
+                    val bxBadge = halfS * 0.62f
+                    val byBadge = -halfS * 0.62f
+                    canvas.drawCircle(bxBadge, byBadge, cr, fill(Color.WHITE))
+                    canvas.drawCircle(bxBadge, byBadge, cr, stroke(circleRingMint, dp(1.5f)))
+                    drawCenteredText(canvas, count.toString(), bxBadge, byBadge, sp(9f), 0xFF2B6F5F.toInt())
+                }
+            }
+        } else {
+            drawFullBodyChibi(canvas, u, headTilt, earBob, tailWag)
+        }
         drawIdleSparkle(canvas, u)
         canvas.restore()
 
-        // Compact battery + mood micro-pill tucked cleanly below the chibi feet
-        drawMicroPill(canvas, cx, cy + 1.36f * u)
+        // Compact battery + mood micro-pill tucked cleanly below the mascot feet
+        drawMicroPill(canvas, cx, baseY + dp(12f))
 
         if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, u)
         drawSpeech(canvas)
         drawHearts(canvas, cx, cy, u)
+    }
+
+    @Suppress("DiscouragedApi")
+    private fun loadMascotBitmap(animal: String, happy: Boolean): Bitmap? {
+        val safeAnimal = when (animal.lowercase()) {
+            "bunny", "cat", "shiba", "bear", "duck", "frog", "fox", "panda", "cow", "dragon" -> animal.lowercase()
+            else -> "bunny"
+        }
+        val pose = if (happy) "happy" else "idle"
+        val key = "mascot_${safeAnimal}_$pose"
+        if (bitmapCache.containsKey(key)) return bitmapCache[key]
+        val resId = resources.getIdentifier(key, "drawable", context.packageName)
+        val bmp = if (resId != 0) BitmapFactory.decodeResource(resources, resId) else null
+        bitmapCache[key] = bmp
+        return bmp
     }
 
     // ================================================================= internals

@@ -1,3 +1,4 @@
+import type { ImageSourcePropType } from 'react-native';
 import { AnimalId } from '../types/models';
 
 export interface AnimalMetadata {
@@ -11,6 +12,62 @@ export interface AnimalMetadata {
   snoutColor: string;
   catchphrase: string;
   vibe: string;
+}
+
+export interface MascotSpritePair {
+  idle: ImageSourcePropType;
+  happy: ImageSourcePropType;
+}
+
+export const MASCOT_SPRITES: Record<AnimalId, MascotSpritePair> = {
+  bunny: {
+    idle: require('../../assets/mascots/mascot_bunny_idle.png'),
+    happy: require('../../assets/mascots/mascot_bunny_happy.png'),
+  },
+  cat: {
+    idle: require('../../assets/mascots/mascot_cat_idle.png'),
+    happy: require('../../assets/mascots/mascot_cat_happy.png'),
+  },
+  shiba: {
+    idle: require('../../assets/mascots/mascot_shiba_idle.png'),
+    happy: require('../../assets/mascots/mascot_shiba_happy.png'),
+  },
+  bear: {
+    idle: require('../../assets/mascots/mascot_bear_idle.png'),
+    happy: require('../../assets/mascots/mascot_bear_happy.png'),
+  },
+  duck: {
+    idle: require('../../assets/mascots/mascot_duck_idle.png'),
+    happy: require('../../assets/mascots/mascot_duck_happy.png'),
+  },
+  frog: {
+    idle: require('../../assets/mascots/mascot_frog_idle.png'),
+    happy: require('../../assets/mascots/mascot_frog_happy.png'),
+  },
+  fox: {
+    idle: require('../../assets/mascots/mascot_fox_idle.png'),
+    happy: require('../../assets/mascots/mascot_fox_happy.png'),
+  },
+  panda: {
+    idle: require('../../assets/mascots/mascot_panda_idle.png'),
+    happy: require('../../assets/mascots/mascot_panda_happy.png'),
+  },
+  cow: {
+    idle: require('../../assets/mascots/mascot_cow_idle.png'),
+    happy: require('../../assets/mascots/mascot_cow_happy.png'),
+  },
+  dragon: {
+    idle: require('../../assets/mascots/mascot_dragon_idle.png'),
+    happy: require('../../assets/mascots/mascot_dragon_happy.png'),
+  },
+};
+
+export function getMascotSprite(
+  animal: AnimalId,
+  happy = false,
+): ImageSourcePropType {
+  const pair = MASCOT_SPRITES[animal] ?? MASCOT_SPRITES.bunny;
+  return happy ? pair.happy : pair.idle;
 }
 
 export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
@@ -28,12 +85,12 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   },
   cat: {
     id: 'cat',
-    name: 'Peach Cat',
+    name: 'White Cat',
     emoji: '🐱',
-    defaultColor: '#FFE0C4',
-    furColor: '#FFF2E6',
-    earInnerColor: '#FFB6A3',
-    cheekColor: '#FFA799',
+    defaultColor: '#E5DBFF',
+    furColor: '#FFFFFF',
+    earInnerColor: '#FFB6C8',
+    cheekColor: '#FFA7B8',
     snoutColor: '#FFFFFF',
     catchphrase: 'Purr-fectly close by~',
     vibe: 'Cozy & playful',
@@ -49,6 +106,42 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
     snoutColor: '#FFF8EE',
     catchphrase: 'Much close, very happy!',
     vibe: 'Loyal & bouncy',
+  },
+  fox: {
+    id: 'fox',
+    name: 'Red Panda',
+    emoji: '🦊',
+    defaultColor: '#FFD8BE',
+    furColor: '#E46E3C',
+    earInnerColor: '#FFF1E6',
+    cheekColor: '#FF8A80',
+    snoutColor: '#FFF8F2',
+    catchphrase: 'Cozy striped tail vibes!',
+    vibe: 'Fluffy & bright',
+  },
+  cow: {
+    id: 'cow',
+    name: 'Milky Cow',
+    emoji: '🐮',
+    defaultColor: '#DCEEFF',
+    furColor: '#FFFFFF',
+    earInnerColor: '#FFB6C8',
+    cheekColor: '#FF9EBB',
+    snoutColor: '#FFD1DC',
+    catchphrase: 'Moo-ving right along!',
+    vibe: 'Gentle & adorable',
+  },
+  dragon: {
+    id: 'dragon',
+    name: 'Mint Dragon',
+    emoji: '🐉',
+    defaultColor: '#D0F4DE',
+    furColor: '#7FD9A8',
+    earInnerColor: '#C9F5DB',
+    cheekColor: '#FFA89A',
+    snoutColor: '#DFFBE9',
+    catchphrase: 'Tiny wings, big heart!',
+    vibe: 'Magical & sweet',
   },
   bear: {
     id: 'bear',
@@ -86,18 +179,6 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
     catchphrase: 'Ribbit~ on my lily pad!',
     vibe: 'Chill & bubbly',
   },
-  fox: {
-    id: 'fox',
-    name: 'Apricot Fox',
-    emoji: '🦊',
-    defaultColor: '#FFD8BE',
-    furColor: '#F2945B',
-    earInnerColor: '#FFF1E6',
-    cheekColor: '#FF8A80',
-    snoutColor: '#FFF8F2',
-    catchphrase: 'Quick like a cozy fox!',
-    vibe: 'Clever & bright',
-  },
   panda: {
     id: 'panda',
     name: 'Boba Panda',
@@ -116,10 +197,12 @@ export const ANIMAL_LIST: AnimalMetadata[] = [
   ANIMALS.bunny,
   ANIMALS.cat,
   ANIMALS.shiba,
+  ANIMALS.fox,
+  ANIMALS.cow,
+  ANIMALS.dragon,
   ANIMALS.bear,
   ANIMALS.duck,
   ANIMALS.frog,
-  ANIMALS.fox,
   ANIMALS.panda,
 ];
 
