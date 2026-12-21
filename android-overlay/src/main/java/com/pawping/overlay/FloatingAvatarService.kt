@@ -46,7 +46,12 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import androidx.core.app.NotificationCompat
+import org.json.JSONArray
 import org.json.JSONException
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -94,8 +99,10 @@ class FloatingAvatarService : Service() {
 
         private const val TAP_MAX_MS = 450L
         private const val LONG_PRESS_MS = 500L
+        private const val NATIVE_BUZZ_COOLDOWN_MS = 5000L
 
         private const val PREFS = "pawping_floating_avatar"
+        private const val KEY_BUZZ_CONTEXT = "buzz_context_json"
         private val TYPES = listOf(BubbleState.TYPE_PARTNER, BubbleState.TYPE_CIRCLE)
 
         /** The running service (set on the first onStartCommand, cleared when stopping). Main-thread owned. */
@@ -165,6 +172,18 @@ class FloatingAvatarService : Service() {
             return false
         }
 
+        /** Persists or clears the Supabase auth + recipient context for closed-app native buzzes. */
+        fun persistBuzzContext(context: Context, json: String?) {
+            val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            val trimmed = json?.trim()
+            if (trimmed.isNullOrEmpty()) {
+                edit.remove(KEY_BUZZ_CONTEXT)
+            } else {
+                edit.putString(KEY_BUZZ_CONTEXT, trimmed)
+            }
+            edit.apply()
+        }
+
         /** Marks every persisted bubble as hidden (used by stopAllBubbles / notification "Hide"). */
         fun persistAllHidden(context: Context) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -205,6 +224,7 @@ class FloatingAvatarService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val holders = LinkedHashMap<String, BubbleHolder>()
     private val detaching = mutableSetOf<BubbleHolder>()
+    private val lastNativeBuzzAt = HashMap<String, Long>()
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private val stopIfIdleRunnable = Runnable { if (holders.isEmpty()) stopNow() }
 
@@ -767,7 +787,156 @@ class FloatingAvatarService : Service() {
     private fun onTap(h: BubbleHolder) {
         h.view.playTapAnimation(withHearts = true)
         h.view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-        eventSink?.invoke(EVENT_TAP, h.type)
+        val sink = eventSink
+        if (sink != null) {
+            sink.invoke(EVENT_TAP, h.type)
+        } else {
+            sendClosedAppBuzz(h)
+        }
+    }
+
+    private fun sendClosedAppBuzz(h: BubbleHolder) {
+        val now = SystemClock.elapsedRealtime()
+        val last = lastNativeBuzzAt[h.type] ?: 0L
+        if (last > 0L && now - last < NATIVE_BUZZ_COOLDOWN_MS) return
+
+        val raw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim()
+        if (raw.isNullOrEmpty()) return
+
+        val ctx = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            Log.w(TAG, "Malformed buzz context JSON", e)
+            return
+        }
+
+        fun optClean(key: String): String =
+            if (ctx.isNull(key)) "" else ctx.optString(key, "").trim()
+
+        val supabaseUrl = optClean("supabaseUrl").trimEnd('/')
+        val anonKey = optClean("anonKey")
+        val accessToken = optClean("accessToken")
+        val userId = optClean("userId")
+
+        val groupId: String
+        val toUserIds: List<String>
+        if (h.type == BubbleState.TYPE_CIRCLE) {
+            groupId = optClean("circleGroupId")
+            val arr = ctx.optJSONArray("circleUserIds")
+            val list = ArrayList<String>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) {
+                        val id = arr.optString(i, "").trim()
+                        if (id.isNotEmpty()) list.add(id)
+                    }
+                }
+            }
+            toUserIds = list
+        } else {
+            groupId = optClean("partnerGroupId")
+            val partnerId = optClean("partnerUserId")
+            toUserIds = if (partnerId.isNotEmpty()) listOf(partnerId) else emptyList()
+        }
+
+        if (
+            supabaseUrl.isEmpty() ||
+            anonKey.isEmpty() ||
+            accessToken.isEmpty() ||
+            userId.isEmpty() ||
+            groupId.isEmpty() ||
+            toUserIds.isEmpty()
+        ) {
+            return
+        }
+
+        lastNativeBuzzAt[h.type] = now
+
+        val worker = Thread(
+            {
+                try {
+                    val buzzId = UUID.randomUUID().toString()
+                    val toArray = JSONArray()
+                    for (uid in toUserIds) toArray.put(uid)
+                    val insertBody = JSONObject().apply {
+                        put("id", buzzId)
+                        put("group_id", groupId)
+                        put("from_user_id", userId)
+                        put("to_user_ids", toArray)
+                        put("pattern", "short")
+                    }.toString()
+
+                    val insertCode = postJson(
+                        urlString = "$supabaseUrl/rest/v1/buzzes",
+                        anonKey = anonKey,
+                        accessToken = accessToken,
+                        body = insertBody,
+                        preferMinimal = true,
+                    )
+                    if (insertCode in 200..299) {
+                        val pushBody = JSONObject().apply {
+                            put("buzzId", buzzId)
+                        }.toString()
+                        val pushCode = postJson(
+                            urlString = "$supabaseUrl/functions/v1/send-buzz-push",
+                            anonKey = anonKey,
+                            accessToken = accessToken,
+                            body = pushBody,
+                            preferMinimal = false,
+                        )
+                        if (pushCode in 200..299) {
+                            handler.post {
+                                if (holders[h.type] === h) {
+                                    showSpeechOn(h, "Buzzed! \uD83D\uDC3E", 2200L)
+                                }
+                            }
+                        } else {
+                            Log.w(TAG, "Closed-app buzz push failed with HTTP $pushCode")
+                        }
+                    } else {
+                        Log.w(TAG, "Closed-app buzz insert failed with HTTP $insertCode")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Closed-app buzz failed for '${h.type}'", e)
+                }
+            },
+            "PawPingNativeBuzz",
+        ).apply {
+            isDaemon = true
+        }
+        worker.start()
+    }
+
+    private fun postJson(
+        urlString: String,
+        anonKey: String,
+        accessToken: String,
+        body: String,
+        preferMinimal: Boolean,
+    ): Int {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8000
+            readTimeout = 8000
+            doOutput = true
+            setRequestProperty("apikey", anonKey)
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json")
+            if (preferMinimal) {
+                setRequestProperty("Prefer", "return=minimal")
+            }
+        }
+        return try {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            stream?.use { it.readBytes() }
+            code
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun onLongPress(h: BubbleHolder) {

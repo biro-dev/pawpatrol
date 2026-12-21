@@ -12,6 +12,17 @@ export interface FloatingAvatarEvent {
   bubbleType: GroupType;
 }
 
+export interface NativeBuzzContext {
+  supabaseUrl: string;
+  anonKey: string;
+  accessToken: string;
+  userId: string;
+  partnerGroupId: string | null;
+  partnerUserId: string | null;
+  circleGroupId: string | null;
+  circleUserIds: string[];
+}
+
 interface NativeFloatingAvatarModule extends NativeModule {
   hasOverlayPermission(): Promise<boolean>;
   requestOverlayPermission(): Promise<void>;
@@ -25,6 +36,7 @@ interface NativeFloatingAvatarModule extends NativeModule {
   ): Promise<void>;
   triggerBackgroundVibration(patternMs: number[]): Promise<void>;
   stopAllBubbles(): Promise<void>;
+  syncBuzzContext?(contextJson: string): Promise<void>;
 }
 
 const lastBubbleStates: Partial<Record<GroupType, FloatingBubbleState>> = {};
@@ -246,6 +258,19 @@ export async function stopAllBubbles(): Promise<void> {
 }
 
 /**
+ * Persists the current Supabase auth & recipient context natively so tapping a floating bubble
+ * can still send a short buzz even after the React Native app has been closed/swiped away.
+ */
+export async function syncBuzzContext(ctx: NativeBuzzContext | null): Promise<void> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.syncBuzzContext !== 'function') {
+    logUnavailable('syncBuzzContext');
+    return;
+  }
+  await nativeModule.syncBuzzContext(ctx ? JSON.stringify(ctx) : '');
+}
+
+/**
  * Subscribes to native floating bubble gesture events (`tap`, `longPress`, `dismissed`).
  * Returns an unsubscribe callback (safe no-op outside Android dev builds).
  */
@@ -308,6 +333,7 @@ export const FloatingAvatarBridge = {
   showSpeechBubble,
   triggerBackgroundVibration,
   stopAllBubbles,
+  syncBuzzContext,
   addFloatingAvatarListener,
   addBubbleDismissListener,
 };

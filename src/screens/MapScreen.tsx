@@ -251,9 +251,17 @@ export const MapScreen: React.FC<MapScreenProps> = ({
           >
             <PartnerPin
               name="Me"
-              animal={profile.partnerAvatar.animal}
-              color={profile.partnerAvatar.color}
-              groupType="partner"
+              animal={
+                filter === 'friends'
+                  ? profile.friendAvatar.animal
+                  : profile.partnerAvatar.animal
+              }
+              color={
+                filter === 'friends'
+                  ? profile.friendAvatar.color
+                  : profile.partnerAvatar.color
+              }
+              groupType={filter === 'friends' ? 'circle' : 'partner'}
               batteryLevel={myLocation.batteryLevel}
               isCharging={myLocation.isCharging}
               movementState={myLocation.movementState}

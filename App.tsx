@@ -106,10 +106,12 @@ import {
   addBuzzNotificationListeners,
   BUZZ_PATTERNS,
   configureNotifications,
+  playBuzzFeedback,
   registerForPushNotifications,
   sendBuzz,
   subscribeToIncomingBuzzes,
 } from './src/services/notificationService';
+import { getSupabase, isSupabaseConfigured } from './src/config/supabase';
 import {
   createPlace,
   deletePlace,
@@ -179,6 +181,7 @@ interface MainTabsContextValue {
   lastNormalBuzzAtMs: number | null;
   overlayPermissionGranted: boolean;
   batteryOptimizationIgnored: boolean;
+  pushTokenRegistered: boolean;
   onSendBuzz: (
     groupType: GroupType,
     pattern: BuzzPattern,
@@ -292,6 +295,7 @@ const SettingsTabRoute: React.FC = () => {
       circleName={ctx.circleGroup?.name ?? null}
       overlayPermissionGranted={ctx.overlayPermissionGranted}
       batteryOptimizationIgnored={ctx.batteryOptimizationIgnored}
+      pushTokenRegistered={ctx.pushTokenRegistered}
       onToggleFloatingPartner={(enabled) =>
         void ctx.onProfilePatch({ floatingPartnerEnabled: enabled })
       }
@@ -466,6 +470,7 @@ export default function App() {
     overlayGranted: false,
   });
   const [batteryOptIgnored, setBatteryOptIgnored] = useState(false);
+  const [pushTokenRegistered, setPushTokenRegistered] = useState(false);
   const [groupsLoaded, setGroupsLoaded] = useState(false);
 
   const [connection, setConnection] = useState<ConnectionStatus>(
@@ -506,6 +511,46 @@ export default function App() {
   const proximityStateRef = useRef<
     Record<string, { within1Km: boolean; lastAlertAtMs: number | null }>
   >({});
+  const membersRef = useRef<GroupMember[]>([]);
+  const placesRef = useRef<SavedPlace[]>([]);
+  const speechTimersRef = useRef<
+    Record<string, ReturnType<typeof setTimeout>>
+  >({});
+
+  useEffect(() => {
+    membersRef.current = [...partnerMembers, ...circleMembers];
+  }, [partnerMembers, circleMembers]);
+
+  useEffect(() => {
+    placesRef.current = places;
+  }, [places]);
+
+  useEffect(() => {
+    const timers = speechTimersRef.current;
+    return () => {
+      Object.values(timers).forEach(clearTimeout);
+    };
+  }, []);
+
+  const setSpeechBubbleForUser = useCallback(
+    (userId: string, bubble: SpeechBubbleMessage) => {
+      setSpeechByUserId((prev) => ({ ...prev, [userId]: bubble }));
+      const existing = speechTimersRef.current[userId];
+      if (existing) clearTimeout(existing);
+      const delayMs = Math.max(500, bubble.expiresAtMs - Date.now() + 100);
+      speechTimersRef.current[userId] = setTimeout(() => {
+        delete speechTimersRef.current[userId];
+        setSpeechByUserId((prev) => {
+          const cur = prev[userId];
+          if (!cur || cur !== bubble) return prev;
+          const next = { ...prev };
+          delete next[userId];
+          return next;
+        });
+      }, delayMs);
+    },
+    [],
+  );
 
   const refreshGroups = useCallback(async () => {
     const [pg, cg] = await Promise.all([getPartnerGroup(), getCircleGroup()]);
@@ -557,23 +602,35 @@ export default function App() {
     });
 
     (async () => {
-      await initOfflineQueue();
-      await configureNotifications();
-      await initAuth();
-      const [doneOnboarding, existingProfile] = await Promise.all([
-        isOnboarded(),
-        getMyProfile(),
-      ]);
-      await refreshPermissions();
-      if (mounted) {
-        setProfile(existingProfile);
-        setOnboardedState(Boolean(doneOnboarding && existingProfile));
+      try {
+        await initOfflineQueue();
+        await configureNotifications();
+        await initAuth();
+        const [doneOnboarding, existingProfile] = await Promise.all([
+          isOnboarded(),
+          getMyProfile(),
+        ]);
+        await refreshPermissions();
+        if (mounted) {
+          setProfile(existingProfile);
+          setOnboardedState(Boolean(doneOnboarding && existingProfile));
+          if (existingProfile?.pushToken) {
+            setPushTokenRegistered(true);
+          }
+        }
+        if (existingProfile) {
+          await refreshGroups();
+          void registerForPushNotifications()
+            .then((token) => {
+              if (mounted && token) setPushTokenRegistered(true);
+            })
+            .catch(() => undefined);
+        }
+      } catch (err) {
+        console.warn('[App] bootstrap error:', err);
+      } finally {
+        if (mounted) setBooting(false);
       }
-      if (existingProfile) {
-        await refreshGroups();
-        void registerForPushNotifications();
-      }
-      if (mounted) setBooting(false);
     })();
 
     return () => {
@@ -618,25 +675,37 @@ export default function App() {
 
   // Start location + battery tracking once onboarded
   useEffect(() => {
-    if (!onboarded || !profile) return;
+    const profileId = profile?.id;
+    const shareWithPartner = profile?.shareWithPartner;
+    const shareWithFriends = profile?.shareWithFriends;
+    const partnerGroupId = partnerGroup?.id ?? null;
+    const circleGroupId = circleGroup?.id ?? null;
+    if (!onboarded || !profileId) return;
+
+    let cancelled = false;
     const targets: Array<{ groupId: string; type: GroupType }> = [];
-    if (partnerGroup && profile.shareWithPartner) {
-      targets.push({ groupId: partnerGroup.id, type: 'partner' });
+    if (partnerGroupId && shareWithPartner) {
+      targets.push({ groupId: partnerGroupId, type: 'partner' });
     }
-    if (circleGroup && profile.shareWithFriends) {
-      targets.push({ groupId: circleGroup.id, type: 'circle' });
+    if (circleGroupId && shareWithFriends) {
+      targets.push({ groupId: circleGroupId, type: 'circle' });
     }
     void setTrackingTargets(targets);
 
     let stopBattery: (() => void) | null = null;
     void startBatteryMonitoring().then((stop) => {
-      stopBattery = stop;
+      if (cancelled) {
+        stop();
+      } else {
+        stopBattery = stop;
+      }
     });
     const unsubMyLoc = subscribeToMyLocation((sample) => {
       void getBatterySnapshot().then((bat) => {
+        if (cancelled) return;
         setMyLocation({
-          groupId: partnerGroup?.id ?? circleGroup?.id ?? 'self',
-          userId: profile.id,
+          groupId: partnerGroupId ?? circleGroupId ?? 'self',
+          userId: profileId,
           lat: sample.lat,
           lng: sample.lng,
           accuracy: sample.accuracy,
@@ -650,49 +719,59 @@ export default function App() {
     });
     let stopFg: (() => void) | null = null;
     void startForegroundTracking().then((stop) => {
-      stopFg = stop;
+      if (cancelled) {
+        stop();
+      } else {
+        stopFg = stop;
+      }
     });
     void startBackgroundTracking();
 
     return () => {
+      cancelled = true;
       stopBattery?.();
       unsubMyLoc();
       stopFg?.();
     };
   }, [
     onboarded,
-    profile,
-    partnerGroup,
-    circleGroup,
+    profile?.id,
+    profile?.shareWithPartner,
+    profile?.shareWithFriends,
+    partnerGroup?.id,
+    circleGroup?.id,
   ]);
 
   // Subscribe to partner & circle realtime streams
   useEffect(() => {
-    if (!profile) return;
+    const profileId = profile?.id;
+    const partnerGroupId = partnerGroup?.id ?? null;
+    const circleGroupId = circleGroup?.id ?? null;
+    if (!profileId) return;
     const unsubs: Array<() => void> = [];
     const groupIds: string[] = [];
 
-    if (partnerGroup) {
-      groupIds.push(partnerGroup.id);
+    if (partnerGroupId) {
+      groupIds.push(partnerGroupId);
       unsubs.push(
-        subscribeToGroupMembers(partnerGroup.id, setPartnerMembers),
-        subscribeToGroupLocations(partnerGroup.id, setPartnerLocations),
-        subscribeToStatuses(partnerGroup.id, setPartnerStatuses),
+        subscribeToGroupMembers(partnerGroupId, setPartnerMembers),
+        subscribeToGroupLocations(partnerGroupId, setPartnerLocations),
+        subscribeToStatuses(partnerGroupId, setPartnerStatuses),
       );
-      void fetchStatuses(partnerGroup.id).then(setPartnerStatuses);
+      void fetchStatuses(partnerGroupId).then(setPartnerStatuses);
     } else {
       setPartnerLocations([]);
       setPartnerStatuses([]);
     }
 
-    if (circleGroup) {
-      groupIds.push(circleGroup.id);
+    if (circleGroupId) {
+      groupIds.push(circleGroupId);
       unsubs.push(
-        subscribeToGroupMembers(circleGroup.id, setCircleMembers),
-        subscribeToGroupLocations(circleGroup.id, setCircleLocations),
-        subscribeToStatuses(circleGroup.id, setCircleStatuses),
+        subscribeToGroupMembers(circleGroupId, setCircleMembers),
+        subscribeToGroupLocations(circleGroupId, setCircleLocations),
+        subscribeToStatuses(circleGroupId, setCircleStatuses),
       );
-      void fetchStatuses(circleGroup.id).then(setCircleStatuses);
+      void fetchStatuses(circleGroupId).then(setCircleStatuses);
     } else {
       setCircleLocations([]);
       setCircleStatuses([]);
@@ -704,7 +783,7 @@ export default function App() {
         setPlaces(all.flat());
       });
       void syncGeofences(groupIds);
-      unsubs.push(startPlaceAlerts(groupIds, profile.id));
+      unsubs.push(startPlaceAlerts(groupIds, profileId));
 
       for (const gid of groupIds) {
         unsubs.push(
@@ -715,20 +794,20 @@ export default function App() {
             ]);
           }),
           subscribeToPlaceEvents(gid, (ev) => {
-            const member = [...partnerMembers, ...circleMembers].find(
+            const member = membersRef.current.find(
               (m) => m.userId === ev.userId,
             );
-            const place = places.find((p) => p.id === ev.placeId);
+            const place = placesRef.current.find((p) => p.id === ev.placeId);
             const actorName = member?.profile?.displayName ?? 'Someone';
             const placeName = place?.name ?? 'a saved place';
             const groupType: GroupType =
-              gid === partnerGroup?.id ? 'partner' : 'circle';
+              gid === partnerGroupId ? 'partner' : 'circle';
             const bubble = createPlaceSpeechBubble(
               actorName,
               placeName,
               ev.eventType,
             );
-            setSpeechByUserId((prev) => ({ ...prev, [ev.userId]: bubble }));
+            setSpeechBubbleForUser(ev.userId, bubble);
             void FloatingAvatarBridge.showSpeechBubble(
               groupType,
               bubble.text,
@@ -757,60 +836,63 @@ export default function App() {
 
       // Incoming buzzes (realtime + push notification listeners)
       unsubs.push(
-        subscribeToIncomingBuzzes(groupIds, profile.id, (buzz) => {
-          const groupType: GroupType =
-            buzz.groupId === partnerGroup?.id ? 'partner' : 'circle';
-          const sender = [...partnerMembers, ...circleMembers].find(
-            (m) => m.userId === buzz.fromUserId,
-          );
-          const senderName = sender?.profile?.displayName ?? 'Partner';
-          const bubble = createBuzzSpeechBubble(
-            senderName,
-            buzz.pattern,
-            buzz.message,
-          );
-          setSpeechByUserId((prev) => ({
-            ...prev,
-            [buzz.fromUserId]: bubble,
-          }));
-          void FloatingAvatarBridge.showSpeechBubble(
-            groupType,
-            bubble.text,
-            5000,
-          );
-          if (Platform.OS === 'android') {
-            void FloatingAvatarBridge.triggerBackgroundVibration(
-              BUZZ_PATTERNS[buzz.pattern].vibrationMs,
+        subscribeToIncomingBuzzes(
+          groupIds,
+          profileId,
+          (buzz) => {
+            const groupType: GroupType =
+              buzz.groupId === partnerGroupId ? 'partner' : 'circle';
+            const sender = membersRef.current.find(
+              (m) => m.userId === buzz.fromUserId,
             );
-          }
-          setActivityFeed((prev) => [
-            {
-              id: buzz.id,
-              groupId: buzz.groupId,
+            const senderName = sender?.profile?.displayName ?? 'Partner';
+            const bubble = createBuzzSpeechBubble(
+              senderName,
+              buzz.pattern,
+              buzz.message,
+            );
+            setSpeechBubbleForUser(buzz.fromUserId, bubble);
+            void FloatingAvatarBridge.showSpeechBubble(
               groupType,
-              kind: 'buzz',
-              actorName: senderName,
-              actorAnimal:
-                groupType === 'partner'
-                  ? (sender?.profile?.partnerAvatar.animal ?? 'bunny')
-                  : (sender?.profile?.friendAvatar.animal ?? 'shiba'),
-              summary: bubble.text,
-              emoji: bubble.emoji ?? '🐾',
-              createdAt: buzz.createdAt,
-            },
-            ...prev.slice(0, 29),
-          ]);
-        }),
+              bubble.text,
+              5000,
+            );
+            if (Platform.OS === 'android') {
+              if (FloatingAvatarBridge.isNativeOverlayAvailable()) {
+                void FloatingAvatarBridge.triggerBackgroundVibration(
+                  BUZZ_PATTERNS[buzz.pattern].vibrationMs,
+                );
+              } else {
+                void playBuzzFeedback(buzz.pattern);
+              }
+            }
+            setActivityFeed((prev) => [
+              {
+                id: buzz.id,
+                groupId: buzz.groupId,
+                groupType,
+                kind: 'buzz',
+                actorName: senderName,
+                actorAnimal:
+                  groupType === 'partner'
+                    ? (sender?.profile?.partnerAvatar.animal ?? 'bunny')
+                    : (sender?.profile?.friendAvatar.animal ?? 'shiba'),
+                summary: bubble.text,
+                emoji: bubble.emoji ?? '🐾',
+                createdAt: buzz.createdAt,
+              },
+              ...prev.slice(0, 29),
+            ]);
+          },
+          { vibrate: Platform.OS !== 'android' },
+        ),
         addBuzzNotificationListeners((payload) => {
           const bubble = createBuzzSpeechBubble(
             payload.fromName,
             payload.pattern,
             payload.message,
           );
-          setSpeechByUserId((prev) => ({
-            ...prev,
-            [payload.fromUserId]: bubble,
-          }));
+          setSpeechBubbleForUser(payload.fromUserId, bubble);
           void FloatingAvatarBridge.showSpeechBubble(
             payload.groupType,
             payload.speechText,
@@ -823,7 +905,7 @@ export default function App() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [profile, partnerGroup, circleGroup]);
+  }, [profile?.id, partnerGroup?.id, circleGroup?.id, setSpeechBubbleForUser]);
 
   // Build Partner & Friend DashboardPerson view models + ~1 km proximity speech bubble alerts
   const buildPerson = useCallback(
@@ -915,7 +997,7 @@ export default function App() {
           unit,
           now,
         );
-        setSpeechByUserId((old) => ({ ...old, [person.userId]: bubble }));
+        setSpeechBubbleForUser(person.userId, bubble);
         void FloatingAvatarBridge.showSpeechBubble(
           groupType,
           bubble.text,
@@ -942,7 +1024,94 @@ export default function App() {
 
     if (partnerPerson) checkPerson(partnerPerson, 'partner');
     friendPeople.forEach((f) => checkPerson(f, 'circle'));
-  }, [profile, partnerPerson, friendPeople, partnerGroup?.id, circleGroup?.id]);
+  }, [
+    profile,
+    partnerPerson,
+    friendPeople,
+    partnerGroup?.id,
+    circleGroup?.id,
+    setSpeechBubbleForUser,
+  ]);
+
+  const friendUserIdsKey = useMemo(
+    () => friendPeople.map((f) => f.userId).join(','),
+    [friendPeople],
+  );
+
+  // Sync native closed-app buzz context so floating bubbles can buzz even when JS is closed
+  useEffect(() => {
+    const bridge = FloatingAvatarBridge as typeof FloatingAvatarBridge & {
+      syncBuzzContext?: (
+        ctx: {
+          supabaseUrl: string;
+          anonKey: string;
+          accessToken: string;
+          userId: string;
+          partnerGroupId: string | null;
+          partnerUserId: string | null;
+          circleGroupId: string | null;
+          circleUserIds: string[];
+        } | null,
+      ) => Promise<void>;
+    };
+    if (typeof bridge.syncBuzzContext !== 'function') return;
+
+    const userId = profile?.id;
+    if (!isSupabaseConfigured() || !userId) {
+      void bridge.syncBuzzContext(null);
+      return;
+    }
+
+    const supabaseUrl = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim();
+    const anonKey = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
+    const partnerGroupId = partnerGroup?.id ?? null;
+    const partnerUserId = partnerPerson?.userId ?? null;
+    const circleGroupId = circleGroup?.id ?? null;
+    const circleUserIds = friendUserIdsKey ? friendUserIdsKey.split(',') : [];
+
+    let cancelled = false;
+    const sync = async () => {
+      try {
+        const { data } = await getSupabase().auth.getSession();
+        const accessToken = data.session?.access_token;
+        if (cancelled) return;
+        if (!accessToken || !supabaseUrl || !anonKey) {
+          void bridge.syncBuzzContext?.(null);
+          return;
+        }
+        void bridge.syncBuzzContext?.({
+          supabaseUrl,
+          anonKey,
+          accessToken,
+          userId,
+          partnerGroupId,
+          partnerUserId,
+          circleGroupId,
+          circleUserIds,
+        });
+      } catch (err) {
+        console.warn('[App] syncBuzzContext error:', err);
+      }
+    };
+
+    void sync();
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void sync();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      appStateSub.remove();
+    };
+  }, [
+    profile?.id,
+    partnerGroup?.id,
+    partnerPerson?.userId,
+    circleGroup?.id,
+    friendUserIdsKey,
+  ]);
 
   // Sync dual Android floating bubbles whenever profile or live partner/friend data changes
   useEffect(() => {
@@ -992,7 +1161,11 @@ export default function App() {
     setProfile(updated);
     setOnboardedState(true);
     await refreshGroups();
-    void registerForPushNotifications();
+    void registerForPushNotifications()
+      .then((token) => {
+        if (token) setPushTokenRegistered(true);
+      })
+      .catch(() => undefined);
   };
 
   const handleGenerateInvite = async (type: GroupType, circleName?: string) => {
@@ -1145,6 +1318,9 @@ export default function App() {
     [circleStatuses, profile?.id],
   );
 
+  const isPushTokenRegistered =
+    pushTokenRegistered || Boolean(profile?.pushToken);
+
   // IMPORTANT: Keep all hooks ABOVE any conditional early return (React Rules of Hooks)
   const mainTabsCtxValue = useMemo<MainTabsContextValue | null>(() => {
     if (!profile) return null;
@@ -1167,6 +1343,7 @@ export default function App() {
       lastNormalBuzzAtMs,
       overlayPermissionGranted: permissions.overlayGranted,
       batteryOptimizationIgnored: batteryOptIgnored,
+      pushTokenRegistered: isPushTokenRegistered,
       onSendBuzz: handleSendBuzz,
       onAvatarTap: (groupType, userId) => {
         void handleSendBuzz(groupType, 'short', [userId]).catch(() => {
@@ -1230,6 +1407,7 @@ export default function App() {
     lastNormalBuzzAtMs,
     permissions.overlayGranted,
     batteryOptIgnored,
+    isPushTokenRegistered,
     handleSendBuzz,
     navRef,
     refreshPermissions,

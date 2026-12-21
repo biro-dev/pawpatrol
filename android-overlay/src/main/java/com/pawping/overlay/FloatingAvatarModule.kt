@@ -257,6 +257,17 @@ class FloatingAvatarModule(
     }
 
     @ReactMethod
+    fun syncBuzzContext(contextJson: String?, promise: Promise) {
+        try {
+            FloatingAvatarService.persistBuzzContext(reactApplicationContext, contextJson)
+            promise.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed persisting buzz context", e)
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
     fun addListener(eventName: String) {
         // Required for React Native NativeEventEmitter compatibility.
     }

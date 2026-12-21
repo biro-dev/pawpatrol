@@ -38,6 +38,7 @@ export interface SettingsScreenProps {
   circleName?: string | null;
   overlayPermissionGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
+  pushTokenRegistered?: boolean;
   onToggleFloatingPartner: (enabled: boolean) => void;
   onToggleFloatingFriends: (enabled: boolean) => void;
   onToggleShareWithPartner: (shareEnabled: boolean) => void;
@@ -60,6 +61,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   circleName = null,
   overlayPermissionGranted = true,
   batteryOptimizationIgnored = false,
+  pushTokenRegistered = false,
   onToggleFloatingPartner,
   onToggleFloatingFriends,
   onToggleShareWithPartner,
@@ -271,6 +273,40 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </Text>
             </View>
           </Pressable>
+
+          <View style={styles.divider} />
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>
+                Background Push Vibrations
+              </Text>
+              <Text style={styles.toggleSub}>
+                {pushTokenRegistered
+                  ? 'Buzzes vibrate your phone even when closed'
+                  : 'Foreground only (FCM not configured)'}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.statusPill,
+                pushTokenRegistered
+                  ? styles.statusPillActive
+                  : styles.statusPillAction,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusPillText,
+                  pushTokenRegistered
+                    ? styles.statusPillTextActive
+                    : styles.statusPillTextAction,
+                ]}
+              >
+                {pushTokenRegistered ? 'Active' : 'Foreground only'}
+              </Text>
+            </View>
+          </View>
         </View>
 
         {/* Independent Pause Sharing Toggles */}
