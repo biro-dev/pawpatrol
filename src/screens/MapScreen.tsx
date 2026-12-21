@@ -7,7 +7,10 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import {
   Camera,
   CameraRef,
@@ -72,6 +75,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   onQuickBuzz,
   onHoldOpenDashboard,
 }) => {
+  const insets = useSafeAreaInsets();
   const cameraRef = useRef<CameraRef>(null);
   const [filter, setFilter] = useState<MapFilter>('all');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(
@@ -351,8 +355,8 @@ export const MapScreen: React.FC<MapScreenProps> = ({
         </View>
       </SafeAreaView>
 
-      {/* Right-Side Recenter Controls */}
-      <View style={styles.recenterCol}>
+      {/* Right-Side Recenter Controls — safe below top filter bar */}
+      <View style={[styles.recenterCol, { top: insets.top + 66 }]}>
         <Pressable onPress={handleRecenterMe} style={styles.recenterBtn}>
           <Text style={styles.recenterIcon}>📍</Text>
           <Text style={styles.recenterLabel}>Me</Text>
@@ -599,19 +603,16 @@ const styles = StyleSheet.create({
   },
   recenterCol: {
     position: 'absolute',
-    right: 14,
-    top: 108,
+    right: 12,
     gap: 8,
   },
   recenterBtn: {
     backgroundColor: cozyColors.surface,
-    borderRadius: cozyRadii.md,
+    borderRadius: cozyRadii.pill,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
     alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: cozyColors.border,
-    minWidth: 56,
+    minWidth: 50,
     ...cozyShadows.bubble,
   },
   recenterBtnDisabled: {

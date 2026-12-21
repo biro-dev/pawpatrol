@@ -19,7 +19,10 @@ import * as ExpoLinking from 'expo-linking';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import {
   NavigationContainer,
   useNavigationContainerRef,
@@ -309,56 +312,120 @@ const SettingsTabRoute: React.FC = () => {
   );
 };
 
-const MainTabsHost: React.FC = React.memo(() => (
-  <Tab.Navigator
-    screenOptions={{
-      headerShown: false,
-      lazy: true,
-      tabBarActiveTintColor: cozyColors.text,
-      tabBarInactiveTintColor: cozyColors.textMuted,
-      tabBarStyle: {
-        backgroundColor: cozyColors.surface,
-        borderTopColor: cozyColors.border,
-        height: 64,
-        paddingBottom: 8,
-        paddingTop: 6,
-      },
-    }}
-  >
-    <Tab.Screen
-      name="Dashboard"
-      component={DashboardTabRoute}
-      options={{
-        tabBarLabel: 'Home',
-        tabBarIcon: () => <Text style={{ fontSize: 18 }}>🐾</Text>,
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('[AppErrorBoundary]', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={styles.loadingContainer}>
+          <Text style={styles.loadingEmoji}>🐾</Text>
+          <Text style={styles.loadingText}>Oops, PawPing hiccuped</Text>
+          <Text
+            style={{
+              fontSize: 12,
+              color: cozyColors.textSecondary,
+              textAlign: 'center',
+              paddingHorizontal: 24,
+            }}
+          >
+            {this.state.message}
+          </Text>
+          <Text
+            onPress={() => this.setState({ hasError: false, message: '' })}
+            style={{
+              marginTop: 8,
+              backgroundColor: cozyColors.partner,
+              color: cozyColors.textOnAccent,
+              paddingHorizontal: 20,
+              paddingVertical: 10,
+              borderRadius: 999,
+              fontWeight: '700',
+              overflow: 'hidden',
+            }}
+          >
+            Try Again
+          </Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const MainTabsHost: React.FC = React.memo(() => {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(8, insets.bottom);
+  return (
+    <Tab.Navigator
+      screenOptions={{
+        headerShown: false,
+        lazy: true,
+        tabBarActiveTintColor: cozyColors.text,
+        tabBarInactiveTintColor: cozyColors.textMuted,
+        tabBarStyle: {
+          backgroundColor: cozyColors.surface,
+          borderTopColor: cozyColors.border,
+          height: 58 + bottomPad,
+          paddingBottom: bottomPad,
+          paddingTop: 6,
+        },
       }}
-    />
-    <Tab.Screen
-      name="Map"
-      component={MapTabRoute}
-      options={{
-        tabBarLabel: 'Map',
-        tabBarIcon: () => <Text style={{ fontSize: 18 }}>🗺️</Text>,
-      }}
-    />
-    <Tab.Screen
-      name="Places"
-      component={PlacesTabRoute}
-      options={{
-        tabBarLabel: 'Places',
-        tabBarIcon: () => <Text style={{ fontSize: 18 }}>🏠</Text>,
-      }}
-    />
-    <Tab.Screen
-      name="Settings"
-      component={SettingsTabRoute}
-      options={{
-        tabBarLabel: 'Settings',
-        tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text>,
-      }}
-    />
-  </Tab.Navigator>
-));
+    >
+      <Tab.Screen
+        name="Dashboard"
+        component={DashboardTabRoute}
+        options={{
+          tabBarLabel: 'Home',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🐾</Text>,
+        }}
+      />
+      <Tab.Screen
+        name="Map"
+        component={MapTabRoute}
+        options={{
+          tabBarLabel: 'Map',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🗺️</Text>,
+        }}
+      />
+      <Tab.Screen
+        name="Places"
+        component={PlacesTabRoute}
+        options={{
+          tabBarLabel: 'Places',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>🏠</Text>,
+        }}
+      />
+      <Tab.Screen
+        name="Settings"
+        component={SettingsTabRoute}
+        options={{
+          tabBarLabel: 'Settings',
+          tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text>,
+        }}
+      />
+    </Tab.Navigator>
+  );
+});
 
 function deriveReaction(
   loc: LocationSnapshot | null | undefined,
@@ -1030,56 +1097,10 @@ export default function App() {
     [circleStatuses, profile?.id],
   );
 
-  if (booting) {
-    return (
-      <GestureHandlerRootView style={styles.root}>
-        <SafeAreaProvider>
-          <View style={styles.loadingContainer}>
-            <Text style={styles.loadingEmoji}>🐾</Text>
-            <ActivityIndicator size="large" color={cozyColors.partner} />
-            <Text style={styles.loadingText}>Waking up PawPing…</Text>
-          </View>
-        </SafeAreaProvider>
-      </GestureHandlerRootView>
-    );
-  }
-
-  if (!onboarded || !profile) {
-    return (
-      <GestureHandlerRootView style={styles.root}>
-        <SafeAreaProvider>
-          <StatusBar style="dark" />
-          <OnboardingScreen
-            initialPartnerAvatar={{
-              animal: 'bunny',
-              color: ANIMALS.bunny.defaultColor,
-            }}
-            initialFriendAvatar={{
-              animal: 'shiba',
-              color: ANIMALS.shiba.defaultColor,
-            }}
-            permissions={permissions}
-            onRequestLocationPermission={async () => {
-              await Location.requestForegroundPermissionsAsync();
-              await refreshPermissions();
-            }}
-            onRequestNotificationPermission={async () => {
-              await Notifications.requestPermissionsAsync();
-              await refreshPermissions();
-            }}
-            onRequestOverlayPermission={async () => {
-              await FloatingAvatarBridge.requestOverlayPermission();
-              await refreshPermissions();
-            }}
-            onComplete={handleCompleteOnboarding}
-          />
-        </SafeAreaProvider>
-      </GestureHandlerRootView>
-    );
-  }
-
-  const mainTabsCtxValue = useMemo<MainTabsContextValue>(
-    () => ({
+  // IMPORTANT: Keep all hooks ABOVE any conditional early return (React Rules of Hooks)
+  const mainTabsCtxValue = useMemo<MainTabsContextValue | null>(() => {
+    if (!profile) return null;
+    return {
       dashboardTab,
       setDashboardTab,
       mapFocusUserId,
@@ -1132,62 +1153,115 @@ export default function App() {
         await leaveGroup(circleGroup.id);
         await refreshGroups();
       },
-    }),
-    [
-      dashboardTab,
-      mapFocusUserId,
-      profile,
-      connection,
-      myLocation,
-      partnerGroup,
-      circleGroup,
-      partnerPerson,
-      friendPeople,
-      myPartnerStatus,
-      myFriendsStatus,
-      places,
-      activityFeed,
-      lastNormalBuzzAtMs,
-      permissions.overlayGranted,
-      navRef,
-      refreshPermissions,
-      refreshGroups,
-    ],
-  );
+    };
+  }, [
+    dashboardTab,
+    mapFocusUserId,
+    profile,
+    connection,
+    myLocation,
+    partnerGroup,
+    circleGroup,
+    partnerPerson,
+    friendPeople,
+    myPartnerStatus,
+    myFriendsStatus,
+    places,
+    activityFeed,
+    lastNormalBuzzAtMs,
+    permissions.overlayGranted,
+    navRef,
+    refreshPermissions,
+    refreshGroups,
+  ]);
+
+  if (booting) {
+    return (
+      <AppErrorBoundary>
+        <GestureHandlerRootView style={styles.root}>
+          <SafeAreaProvider>
+            <View style={styles.loadingContainer}>
+              <Text style={styles.loadingEmoji}>🐾</Text>
+              <ActivityIndicator size="large" color={cozyColors.partner} />
+              <Text style={styles.loadingText}>Waking up PawPing…</Text>
+            </View>
+          </SafeAreaProvider>
+        </GestureHandlerRootView>
+      </AppErrorBoundary>
+    );
+  }
+
+  if (!onboarded || !profile) {
+    return (
+      <AppErrorBoundary>
+        <GestureHandlerRootView style={styles.root}>
+          <SafeAreaProvider>
+            <StatusBar style="dark" />
+            <OnboardingScreen
+              initialPartnerAvatar={{
+                animal: 'bunny',
+                color: ANIMALS.bunny.defaultColor,
+              }}
+              initialFriendAvatar={{
+                animal: 'shiba',
+                color: ANIMALS.shiba.defaultColor,
+              }}
+              permissions={permissions}
+              onRequestLocationPermission={async () => {
+                await Location.requestForegroundPermissionsAsync();
+                await refreshPermissions();
+              }}
+              onRequestNotificationPermission={async () => {
+                await Notifications.requestPermissionsAsync();
+                await refreshPermissions();
+              }}
+              onRequestOverlayPermission={async () => {
+                await FloatingAvatarBridge.requestOverlayPermission();
+                await refreshPermissions();
+              }}
+              onComplete={handleCompleteOnboarding}
+            />
+          </SafeAreaProvider>
+        </GestureHandlerRootView>
+      </AppErrorBoundary>
+    );
+  }
 
   return (
-    <GestureHandlerRootView style={styles.root}>
-      <SafeAreaProvider>
-        <StatusBar style="dark" />
-        <MainTabsContext.Provider value={mainTabsCtxValue}>
-          <NavigationContainer ref={navRef}>
-            <Stack.Navigator screenOptions={{ headerShown: false }}>
-              <Stack.Screen name="MainTabs" component={MainTabsHost} />
-              <Stack.Screen
-                name="Pairing"
-                options={{ presentation: 'modal' }}
-              >
-                {({ route, navigation }) => (
-                  <PairingScreen
-                    initialTab={route.params?.initialTab ?? 'partner'}
-                    partnerGroup={partnerGroup}
-                    partnerMemberName={partnerPerson?.displayName ?? null}
-                    circleGroup={circleGroup}
-                    circleMemberCount={circleMembers.length}
-                    activeInviteCode={activeInviteCode}
-                    isLoading={pairingBusy}
-                    errorMessage={pairingError}
-                    onGenerateInvite={handleGenerateInvite}
-                    onRedeemInvite={(code) => handleRedeemInvite(code)}
-                    onContinueToApp={() => navigation.goBack()}
-                  />
-                )}
-              </Stack.Screen>
-            </Stack.Navigator>
-          </NavigationContainer>
-        </MainTabsContext.Provider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    <AppErrorBoundary>
+      <GestureHandlerRootView style={styles.root}>
+        <SafeAreaProvider>
+          <StatusBar style="dark" />
+          <MainTabsContext.Provider value={mainTabsCtxValue}>
+            <NavigationContainer ref={navRef}>
+              <Stack.Navigator screenOptions={{ headerShown: false }}>
+                <Stack.Screen name="MainTabs" component={MainTabsHost} />
+                <Stack.Screen
+                  name="Pairing"
+                  options={{ presentation: 'modal' }}
+                >
+                  {({ route, navigation }) => (
+                    <PairingScreen
+                      initialTab={route.params?.initialTab ?? 'partner'}
+                      partnerGroup={partnerGroup}
+                      partnerMemberName={partnerPerson?.displayName ?? null}
+                      circleGroup={circleGroup}
+                      circleMemberCount={circleMembers.length}
+                      activeInviteCode={activeInviteCode}
+                      isLoading={pairingBusy}
+                      errorMessage={pairingError}
+                      onGenerateInvite={handleGenerateInvite}
+                      onRedeemInvite={(code) => handleRedeemInvite(code)}
+                      onContinueToApp={() => navigation.goBack()}
+                    />
+                  )}
+                </Stack.Screen>
+              </Stack.Navigator>
+            </NavigationContainer>
+          </MainTabsContext.Provider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    </AppErrorBoundary>
   );
 }
 
