@@ -50,6 +50,7 @@ data class BubbleState(
     val reaction: String = "idle",
     val speechText: String? = null,
     val speechDurationMs: Long = DEFAULT_SPEECH_MS,
+    val thoughtText: String? = null,
 ) {
     val isCircle: Boolean get() = bubbleType == TYPE_CIRCLE
 
@@ -66,6 +67,7 @@ data class BubbleState(
         put("reaction", reaction)
         put("speechText", if (includeSpeech) (speechText ?: JSONObject.NULL) else JSONObject.NULL)
         put("speechDurationMs", speechDurationMs)
+        put("thoughtText", if (!isCircle) (thoughtText ?: JSONObject.NULL) else JSONObject.NULL)
     }.toString()
 
     companion object {
@@ -84,8 +86,9 @@ data class BubbleState(
             fun num(key: String): Double? =
                 if (o.has(key) && !o.isNull(key)) o.optDouble(key).takeIf { !it.isNaN() && !it.isInfinite() } else null
 
+            val normalizedType = normalizeType(str("bubbleType"))
             return BubbleState(
-                bubbleType = normalizeType(str("bubbleType")),
+                bubbleType = normalizedType,
                 visible = o.optBoolean("visible", true),
                 animal = str("animal") ?: "bunny",
                 accentColor = str("accentColor") ?: "#FFE4EC",
@@ -97,6 +100,7 @@ data class BubbleState(
                 reaction = str("reaction") ?: "idle",
                 speechText = str("speechText"),
                 speechDurationMs = num("speechDurationMs")?.toLong()?.takeIf { it > 0 } ?: DEFAULT_SPEECH_MS,
+                thoughtText = if (normalizedType == TYPE_PARTNER) str("thoughtText") else null,
             )
         }
     }
@@ -216,7 +220,32 @@ class AvatarBubbleView(context: Context) : View(context) {
     private val tailPath = Path()
     private val speechRect = RectF()
 
+    // ---------------------------------------------------------------- partner cloud thought bubble
+    private val thoughtTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF4A3B47.toInt()
+        textSize = sp(12f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val thoughtMaxTextWidth = dp(164f).toInt()
+    private val thoughtPadH = dp(14f)
+    private val thoughtPadV = dp(9f)
+    private val thoughtPuffMargin = dp(5f)
+    private val thoughtDotsHeight = dp(14f)
+
+    private var thoughtLayout: StaticLayout? = null
+    private var thoughtBoxW = 0f
+    private var thoughtBoxH = 0f
+    private var thoughtAppear = 0f
+    private var thoughtAnimator: ValueAnimator? = null
+    private var activeThoughtText: String? = null
+    private var dismissedThoughtText: String? = null
+    private val thoughtPath = Path()
+    private val thoughtRect = RectF()
+    private val puffPath = Path()
+
     val isSpeechVisible: Boolean get() = speechLayout != null
+    val isThoughtVisible: Boolean get() = speechLayout == null && thoughtLayout != null && !state.isCircle
+    val hasActiveBubble: Boolean get() = speechLayout != null || (!state.isCircle && thoughtLayout != null)
 
     // ---------------------------------------------------------------- animation state
     private var tapAnimator: ValueAnimator? = null
@@ -298,14 +327,107 @@ class AvatarBubbleView(context: Context) : View(context) {
         val name = newState.label.ifBlank { if (newState.isCircle) "Friend Circle" else "Partner" }
         contentDescription = "$name floating ${newState.animal} companion" +
             (newState.batteryLevel?.let { ", battery $it percent" } ?: "")
-        if (old.reaction != newState.reaction) {
+        if (old.animal != newState.animal && old.visible) {
+            playTapAnimation(withHearts = true)
+        } else if (old.reaction != newState.reaction) {
             when (newState.reaction) {
                 "tap_happy" -> playTapAnimation(withHearts = true)
                 "buzzed", "sos" -> playTapAnimation(withHearts = false)
             }
         }
+        // Strictly Partner-only persistent cloud thought bubble for status text
+        val desiredThought = if (!newState.isCircle) {
+            newState.thoughtText?.trim()?.take(MAX_THOUGHT_CHARS)?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        syncThoughtBubble(desiredThought)
         updateReactionLoop()
         invalidate()
+    }
+
+    private fun syncThoughtBubble(newText: String?) {
+        if (newText == null) {
+            dismissedThoughtText = null
+            if (activeThoughtText != null || thoughtLayout != null) {
+                activeThoughtText = null
+                hideThoughtAnimated()
+            }
+            return
+        }
+        if (newText != dismissedThoughtText) {
+            dismissedThoughtText = null
+        }
+        if (newText == dismissedThoughtText) {
+            return
+        }
+        if (newText == activeThoughtText && thoughtLayout != null) {
+            return
+        }
+        val wasVisible = thoughtLayout != null
+        activeThoughtText = newText
+        val desired = min(
+            thoughtMaxTextWidth,
+            ceil(StaticLayout.getDesiredWidth(newText, thoughtTextPaint)).toInt(),
+        ).coerceAtLeast(dp(30f).toInt())
+        val layout = StaticLayout.Builder.obtain(newText, 0, newText.length, thoughtTextPaint, desired)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setIncludePad(false)
+            .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        var maxLine = 0f
+        for (i in 0 until layout.lineCount) maxLine = max(maxLine, layout.getLineWidth(i))
+        thoughtLayout = layout
+        thoughtBoxW = max(dp(64f), ceil(maxLine) + thoughtPadH * 2f + thoughtPuffMargin * 2f)
+        thoughtBoxH = layout.height + thoughtPadV * 2f + thoughtPuffMargin * 2f
+        notifyLayoutChanged()
+
+        thoughtAnimator?.cancel()
+        thoughtAnimator = ValueAnimator.ofFloat(if (wasVisible) 0.7f else 0f, 1f).apply {
+            duration = 320L
+            interpolator = OvershootInterpolator(1.5f)
+            addUpdateListener {
+                thoughtAppear = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    /** Hides the current thought cloud until the partner posts a different status. */
+    fun dismissThoughtForCurrentStatus() {
+        if (activeThoughtText != null) {
+            dismissedThoughtText = activeThoughtText
+        }
+        hideThoughtAnimated()
+    }
+
+    private fun hideThoughtAnimated() {
+        if (thoughtLayout == null) return
+        thoughtAnimator?.cancel()
+        thoughtAnimator = ValueAnimator.ofFloat(thoughtAppear.coerceIn(0f, 1f), 0f).apply {
+            duration = 180L
+            addUpdateListener {
+                thoughtAppear = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!cancelled) {
+                        thoughtLayout = null
+                        thoughtAppear = 0f
+                        notifyLayoutChanged()
+                    }
+                }
+            })
+            start()
+        }
     }
 
     /** Accent color for the current bubble type (used by scarf, speech border, and dismiss zone). */
@@ -423,31 +545,47 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
-    fun desiredWidth(): Int =
-        if (speechLayout == null) boxWidth else max(boxWidth, ceil(speechBoxW).toInt())
+    fun desiredWidth(): Int = when {
+        speechLayout != null -> max(boxWidth, ceil(speechBoxW).toInt())
+        !state.isCircle && thoughtLayout != null -> max(boxWidth, ceil(thoughtBoxW).toInt())
+        else -> boxWidth
+    }
 
-    fun desiredHeight(): Int {
-        if (speechLayout == null) return boxHeight
-        val overlap = if (speechBelow) overlapBelow else overlapAbove
-        return ceil(boxHeight - overlap + speechTail + speechBoxH).toInt()
+    fun desiredHeight(): Int = when {
+        speechLayout != null -> {
+            val overlap = if (speechBelow) overlapBelow else overlapAbove
+            ceil(boxHeight - overlap + speechTail + speechBoxH).toInt()
+        }
+        !state.isCircle && thoughtLayout != null -> {
+            val overlap = if (speechBelow) overlapBelow else dp(12f)
+            ceil(boxHeight - overlap + thoughtDotsHeight + thoughtBoxH).toInt()
+        }
+        else -> boxHeight
     }
 
     /** Offset of the avatar box inside this view. */
     val boxLeftInView: Int get() = if (dockedRight) desiredWidth() - boxWidth else 0
-    val boxTopInView: Int get() = if (speechLayout != null && !speechBelow) desiredHeight() - boxHeight else 0
+    val boxTopInView: Int get() = if (hasActiveBubble && !speechBelow) desiredHeight() - boxHeight else 0
 
     fun avatarCenterInView(): PointF =
         PointF(boxLeftInView + avatarCenterInBoxX, boxTopInView + avatarCenterInBoxY)
 
-    /** Rough upper bound of the extra height a speech bubble adds (used to pick above/below). */
+    /** Rough upper bound of the extra height a speech/thought bubble adds (used to pick above/below). */
     fun estimatedSpeechHeight(): Float =
-        speechTextPaint.fontSpacing * 3 + speechPadV * 2 + speechTail - overlapAbove + dp(4f)
+        speechTextPaint.fontSpacing * 3 + speechPadV * 2 + speechTail - overlapAbove + dp(8f)
 
     /** True when (x, y) in view coordinates hits the speech bubble. */
     fun isPointInSpeech(x: Float, y: Float): Boolean {
         if (speechLayout == null) return false
         computeSpeechRect(speechRect)
         return speechRect.contains(x, y)
+    }
+
+    /** True when (x, y) in view coordinates hits the partner cloud thought bubble. */
+    fun isPointInThought(x: Float, y: Float): Boolean {
+        if (!isThoughtVisible) return false
+        computeThoughtRect(thoughtRect)
+        return thoughtRect.contains(x, y)
     }
 
     /** True when (x, y) in view coordinates is on/near the chibi companion. */
@@ -480,6 +618,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         removeCallbacks(scheduleGestureRunnable)
         tapAnimator?.cancel()
         speechAnimator?.cancel()
+        thoughtAnimator?.cancel()
         gestureAnimator?.cancel()
         gestureAnimator = null
         activeGesture = IdleGesture.NONE
@@ -708,7 +847,11 @@ class AvatarBubbleView(context: Context) : View(context) {
         drawMicroPill(canvas, cx, baseY + dp(12f))
 
         if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, u)
-        drawSpeech(canvas)
+        if (speechLayout != null) {
+            drawSpeech(canvas)
+        } else if (!state.isCircle && thoughtLayout != null) {
+            drawThoughtBubble(canvas)
+        }
         drawHearts(canvas, cx, cy, u)
     }
 
@@ -1739,10 +1882,114 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.restore()
     }
 
+    // ---------------------------------------------------------------- partner cloud thought bubble
+
+    private fun computeThoughtRect(out: RectF) {
+        val w = desiredWidth().toFloat()
+        val left = if (dockedRight) w - thoughtBoxW else 0f
+        val top = if (speechBelow) boxHeight - overlapBelow + thoughtDotsHeight else 0f
+        out.set(left, top, left + thoughtBoxW, top + thoughtBoxH)
+    }
+
+    private fun drawThoughtBubble(canvas: Canvas) {
+        val layout = thoughtLayout ?: return
+        if (state.isCircle || thoughtAppear <= 0.01f) return
+        computeThoughtRect(thoughtRect)
+
+        val bobY = if (isDragging) 0f else sin(loopT * (2 * PI).toFloat()) * dp(1.4f)
+        val avatarX = boxLeftInView + avatarCenterInBoxX
+        val inset = thoughtPuffMargin + dp(1f)
+        val innerL = thoughtRect.left + inset
+        val innerT = thoughtRect.top + inset
+        val innerR = thoughtRect.right - inset
+        val innerB = thoughtRect.bottom - inset
+        val innerW = max(dp(24f), innerR - innerL)
+        val innerH = max(dp(18f), innerB - innerT)
+        val bodyRadius = min(innerH / 2f, dp(16f))
+
+        // Build fluffy scalloped cloud path by unifying rounded body + soft circular puffs
+        thoughtPath.reset()
+        tmpRect.set(innerL, innerT, innerR, innerB)
+        thoughtPath.addRoundRect(tmpRect, bodyRadius, bodyRadius, Path.Direction.CW)
+
+        val puffR = min(dp(9.5f), innerH * 0.42f)
+        val midY = (innerT + innerB) / 2f
+        val puffs = arrayOf(
+            floatArrayOf(innerL + innerW * 0.24f, innerT + dp(1.5f), puffR * 1.05f),
+            floatArrayOf(innerL + innerW * 0.50f, innerT - dp(0.5f), puffR * 1.18f),
+            floatArrayOf(innerL + innerW * 0.76f, innerT + dp(1.5f), puffR * 1.05f),
+            floatArrayOf(innerL + innerW * 0.30f, innerB - dp(1.5f), puffR * 0.92f),
+            floatArrayOf(innerL + innerW * 0.70f, innerB - dp(1.5f), puffR * 0.92f),
+            floatArrayOf(innerL + dp(1.5f), midY, puffR * 0.95f),
+            floatArrayOf(innerR - dp(1.5f), midY, puffR * 0.95f),
+        )
+        for (p in puffs) {
+            puffPath.reset()
+            puffPath.addCircle(p[0], p[1], p[2], Path.Direction.CW)
+            thoughtPath.op(puffPath, Path.Op.UNION)
+        }
+
+        val dotX = avatarX.coerceIn(innerL + dp(12f), innerR - dp(12f))
+        val dotBigR = dp(4.0f)
+        val dotSmallR = dp(2.3f)
+        val dotBigY: Float
+        val dotSmallY: Float
+        val pivotY: Float
+        if (speechBelow) {
+            dotBigY = thoughtRect.top - dp(3.5f)
+            dotSmallY = thoughtRect.top - dp(10.5f)
+            pivotY = dotSmallY
+        } else {
+            dotBigY = thoughtRect.bottom + dp(2.5f)
+            dotSmallY = thoughtRect.bottom + dp(9.5f)
+            pivotY = dotSmallY
+        }
+
+        val a = thoughtAppear.coerceIn(0f, 1f)
+        val alpha = (a * 255).roundToInt()
+        val s = 0.65f + 0.35f * thoughtAppear
+
+        canvas.save()
+        canvas.translate(0f, bobY)
+        canvas.scale(s, s, dotX, pivotY)
+
+        // Trailing circular thought dots (• o)
+        val shadowAlpha = (alpha * 0x1A) / 255
+        canvas.drawCircle(dotX, dotSmallY + dp(1f), dotSmallR, fill(0x1A000000).apply { this.alpha = shadowAlpha })
+        canvas.drawCircle(dotX, dotSmallY, dotSmallR, fill(Color.WHITE).apply { this.alpha = alpha })
+        canvas.drawCircle(dotX, dotSmallY, dotSmallR, stroke(partnerAccent, dp(1.3f)).apply { this.alpha = alpha })
+
+        val bigDotX = dotX + if (dockedRight) -dp(2.5f) else dp(2.5f)
+        canvas.drawCircle(bigDotX, dotBigY + dp(1f), dotBigR, fill(0x1A000000).apply { this.alpha = shadowAlpha })
+        canvas.drawCircle(bigDotX, dotBigY, dotBigR, fill(Color.WHITE).apply { this.alpha = alpha })
+        canvas.drawCircle(bigDotX, dotBigY, dotBigR, stroke(partnerAccent, dp(1.4f)).apply { this.alpha = alpha })
+
+        // Cloud drop shadow + creamy pastel-white fill + blush pink outline
+        canvas.save()
+        canvas.translate(0f, dp(1.5f))
+        canvas.drawPath(thoughtPath, fill(0x1F000000).apply { this.alpha = (alpha * 0x1F) / 255 })
+        canvas.restore()
+
+        canvas.drawPath(thoughtPath, fill(0xFFFFFCF9.toInt()).apply { this.alpha = alpha })
+        canvas.drawPath(thoughtPath, stroke(partnerAccent, dp(1.55f)).apply { this.alpha = alpha })
+
+        thoughtTextPaint.alpha = alpha
+        canvas.save()
+        canvas.translate(
+            thoughtRect.left + (thoughtRect.width() - layout.width) / 2f,
+            thoughtRect.top + (thoughtRect.height() - layout.height) / 2f,
+        )
+        layout.draw(canvas)
+        canvas.restore()
+        thoughtTextPaint.alpha = 255
+        canvas.restore()
+    }
+
     companion object {
         private const val TAP_BOUNCE_MS = 900f
         private const val TAP_TOTAL_MS = 1300f
         private const val HEART_LIFE_MS = 800f
         private const val MAX_SPEECH_CHARS = 140
+        private const val MAX_THOUGHT_CHARS = 80
     }
 }

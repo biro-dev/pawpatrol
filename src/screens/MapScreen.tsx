@@ -31,6 +31,7 @@ import {
   cozySpacing,
 } from '../theme/cozyTheme';
 import { getBatteryPillColors, PartnerPin } from '../components/PartnerPin';
+import { getActivityMeta } from '../utils/movement';
 import { DashboardPerson } from './DashboardScreen';
 
 export type MapFilter = 'all' | 'partner' | 'friends';
@@ -41,7 +42,10 @@ export interface MapScreenProps {
   partner?: DashboardPerson | null;
   friends: DashboardPerson[];
   savedPlaces?: SavedPlace[];
+  partnerGroupId?: string | null;
+  circleGroupId?: string | null;
   focusUserId?: string | null;
+  onClearFocusUser?: () => void;
   styleUrl?: string;
   onOpenDirections?: (lat: number, lng: number, label: string) => void;
   onQuickBuzz?: (groupType: GroupType, userId: string) => void;
@@ -69,7 +73,10 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   partner = null,
   friends,
   savedPlaces = [],
+  partnerGroupId = null,
+  circleGroupId = null,
   focusUserId = null,
+  onClearFocusUser,
   styleUrl,
   onOpenDirections,
   onQuickBuzz,
@@ -77,6 +84,8 @@ export const MapScreen: React.FC<MapScreenProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const cameraRef = useRef<CameraRef>(null);
+  const hasAutoCenteredRef = useRef(false);
+  const lastFocusedIdRef = useRef<string | null>(null);
   const [filter, setFilter] = useState<MapFilter>('all');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(
     focusUserId,
@@ -90,14 +99,29 @@ export const MapScreen: React.FC<MapScreenProps> = ({
 
   const visiblePeople = useMemo(() => {
     const list: Array<{ person: DashboardPerson; groupType: GroupType }> = [];
+    const seen = new Set<string>();
     if ((filter === 'all' || filter === 'partner') && partner) {
       list.push({ person: partner, groupType: 'partner' });
+      seen.add(partner.userId);
     }
     if (filter === 'all' || filter === 'friends') {
-      friends.forEach((f) => list.push({ person: f, groupType: 'circle' }));
+      friends.forEach((f) => {
+        if (filter === 'all' && seen.has(f.userId)) return;
+        list.push({ person: f, groupType: 'circle' });
+      });
     }
     return list;
   }, [filter, partner, friends]);
+
+  const visiblePlaces = useMemo(() => {
+    if (filter === 'partner' && partnerGroupId) {
+      return savedPlaces.filter((p) => p.groupId === partnerGroupId);
+    }
+    if (filter === 'friends' && circleGroupId) {
+      return savedPlaces.filter((p) => p.groupId === circleGroupId);
+    }
+    return savedPlaces;
+  }, [savedPlaces, filter, partnerGroupId, circleGroupId]);
 
   const initialCenter = useMemo<[number, number]>(() => {
     if (myLocation) return [myLocation.lng, myLocation.lat];
@@ -142,24 +166,60 @@ export const MapScreen: React.FC<MapScreenProps> = ({
     cameraRef.current?.fitBounds(
       [maxLng + lngPad, maxLat + latPad],
       [minLng - lngPad, minLat - latPad],
-      [80, 50, 220, 50],
+      [insets.top + 90, 56, 220, 56],
       700,
     );
   };
 
+  // Bug fix M1: Auto-center once as soon as the first real GPS coordinate arrives
   useEffect(() => {
-    if (!focusUserId) return;
-    setSelectedUserId(focusUserId);
-    setSheetExpanded(true);
+    if (hasAutoCenteredRef.current) return;
+    const coords: Array<[number, number]> = [];
+    if (myLocation) coords.push([myLocation.lng, myLocation.lat]);
+    if (partner?.location) coords.push([partner.location.lng, partner.location.lat]);
+    friends.forEach((f) => {
+      if (f.location) coords.push([f.location.lng, f.location.lat]);
+    });
+    if (coords.length === 0) return;
+    hasAutoCenteredRef.current = true;
+    fitCoords(coords);
+  }, [myLocation, partner?.location, friends]);
+
+  // Bug fix M2: Fly to focusUserId ONCE per navigation request instead of fighting user pan on every GPS tick
+  useEffect(() => {
+    if (!focusUserId) {
+      lastFocusedIdRef.current = null;
+      return;
+    }
+    if (lastFocusedIdRef.current === focusUserId) return;
 
     const target =
       partner?.userId === focusUserId
         ? partner
         : friends.find((f) => f.userId === focusUserId);
-    if (target?.location) {
+    if (!target) return;
+
+    lastFocusedIdRef.current = focusUserId;
+    hasAutoCenteredRef.current = true;
+    setSelectedUserId(focusUserId);
+    setSheetExpanded(true);
+
+    if (target.location) {
       flyToCoord(target.location.lng, target.location.lat, 15);
     }
-  }, [focusUserId, partner, friends]);
+    onClearFocusUser?.();
+  }, [focusUserId, partner, friends, onClearFocusUser]);
+
+  // Clear selection if current filter hides the selected buddy
+  useEffect(() => {
+    if (!selectedUserId) return;
+    const stillVisible = visiblePeople.some(
+      (entry) => entry.person.userId === selectedUserId,
+    );
+    if (!stillVisible) {
+      setSelectedUserId(null);
+    }
+  }, [selectedUserId, visiblePeople]);
 
   const handleRecenterMe = () => {
     if (!myLocation) return;
@@ -227,7 +287,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
         />
 
         {/* Saved Places Markers */}
-        {savedPlaces.map((place) => (
+        {visiblePlaces.map((place) => (
           <MarkerView
             key={`place-${place.id}`}
             coordinate={[place.lng, place.lat]}
@@ -289,6 +349,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                 batteryLevel={person.location.batteryLevel}
                 isCharging={person.location.isCharging}
                 movementState={person.location.movementState}
+                statusPresetKey={person.status?.presetKey ?? null}
                 reaction={person.reaction}
                 speechBubble={person.speechBubble}
                 moodEmoji={person.status?.emoji ?? null}
@@ -406,13 +467,42 @@ export const MapScreen: React.FC<MapScreenProps> = ({
           <View style={styles.sheetHandle} />
         </Pressable>
 
-        {selectedEntry ? (
+        {selectedEntry ? (() => {
+          const selectedActivity = getActivityMeta(
+            selectedEntry.person.location?.movementState,
+            {
+              isStale: selectedEntry.person.isStale,
+              statusPresetKey: selectedEntry.person.status?.presetKey,
+              statusEmoji: selectedEntry.person.status?.emoji,
+            },
+          );
+          return (
           <View style={styles.selectedSheetContent}>
             <View style={styles.selectedHeaderRow}>
               <View style={styles.selectedTitleCol}>
-                <Text style={styles.selectedName}>
-                  {selectedEntry.person.displayName}
-                </Text>
+                <View style={styles.selectedNameRow}>
+                  <Text style={styles.selectedName} numberOfLines={1}>
+                    {selectedEntry.person.displayName}
+                  </Text>
+                  <View
+                    style={[
+                      styles.sheetActivityPill,
+                      {
+                        backgroundColor: selectedActivity.bg,
+                        borderColor: selectedActivity.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.sheetActivityText,
+                        { color: selectedActivity.textColor },
+                      ]}
+                    >
+                      {selectedActivity.icon} {selectedActivity.label}
+                    </Text>
+                  </View>
+                </View>
                 <Text style={styles.selectedMeta}>
                   {selectedEntry.groupType === 'partner'
                     ? '💕 Partner'
@@ -503,7 +593,8 @@ export const MapScreen: React.FC<MapScreenProps> = ({
               </View>
             )}
           </View>
-        ) : (
+          );
+        })() : (
           <View style={styles.overviewSheetContent}>
             <View style={styles.overviewHeader}>
               <Text style={styles.overviewTitle}>
@@ -523,9 +614,18 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                     No one visible in this filter yet.
                   </Text>
                 ) : (
-                  visiblePeople.map(({ person, groupType }) => (
+                  visiblePeople.map(({ person, groupType }) => {
+                    const chipActivity = getActivityMeta(
+                      person.location?.movementState,
+                      {
+                        isStale: person.isStale,
+                        statusPresetKey: person.status?.presetKey,
+                        statusEmoji: person.status?.emoji,
+                      },
+                    );
+                    return (
                     <Pressable
-                      key={`chip-${person.userId}`}
+                      key={`chip-${groupType}-${person.userId}`}
                       onPress={() => {
                         setSelectedUserId(person.userId);
                         if (person.location) {
@@ -546,10 +646,11 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                         },
                       ]}
                     >
-                      <Text style={styles.personChipName}>
-                        {person.displayName}
+                      <Text style={styles.personChipName} numberOfLines={1}>
+                        {chipActivity.icon} {person.displayName}
                       </Text>
-                      <Text style={styles.personChipMeta}>
+                      <Text style={styles.personChipMeta} numberOfLines={1}>
+                        {chipActivity.shortLabel} •{' '}
                         {formatDistanceCompact(
                           person.distanceMeters,
                           profile.distanceUnit,
@@ -559,7 +660,8 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                           : ''}
                       </Text>
                     </Pressable>
-                  ))
+                    );
+                  })
                 )}
               </ScrollView>
             )}
@@ -690,12 +792,28 @@ const styles = StyleSheet.create({
   },
   selectedTitleCol: {
     flex: 1,
-    gap: 2,
+    gap: 3,
+  },
+  selectedNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   selectedName: {
     fontSize: 17,
     fontWeight: '800',
     color: cozyColors.text,
+  },
+  sheetActivityPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: cozyRadii.pill,
+    borderWidth: 1,
+  },
+  sheetActivityText: {
+    fontSize: 11,
+    fontWeight: '800',
   },
   selectedMeta: {
     fontSize: 12.5,

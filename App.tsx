@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Linking,
   Platform,
@@ -85,10 +86,13 @@ import {
   fetchStatuses,
   getCircleGroup,
   getPartnerGroup,
+  isStatusActive,
   leaveGroup,
   redeemInviteCode,
+  removeCircleMember,
   setStatus,
   subscribeToGroupMembers,
+  subscribeToProfileChanges,
   subscribeToStatuses,
 } from './src/services/groupService';
 import {
@@ -182,6 +186,9 @@ interface MainTabsContextValue {
   overlayPermissionGranted: boolean;
   batteryOptimizationIgnored: boolean;
   pushTokenRegistered: boolean;
+  usageStatsGranted: boolean;
+  isCircleCreator: boolean;
+  onRemoveCircleMember: (userId: string) => Promise<void>;
   onSendBuzz: (
     groupType: GroupType,
     pattern: BuzzPattern,
@@ -206,6 +213,7 @@ interface MainTabsContextValue {
   onProfilePatch: (patch: Partial<UserProfile>) => Promise<void>;
   onRequestOverlayPermission: () => void;
   onRequestBatteryOptimization: () => void;
+  onRequestUsageStatsPermission: () => void;
   onUnpairPartner: () => Promise<void>;
   onLeaveCircle: () => Promise<void>;
 }
@@ -223,6 +231,8 @@ const DashboardTabRoute: React.FC<{ navigation: { navigate: (name: 'Map', params
       partner={ctx.partnerPerson}
       friends={ctx.friendPeople}
       circleName={ctx.circleGroup?.name}
+      isCircleCreator={ctx.isCircleCreator}
+      onRemoveCircleMember={ctx.onRemoveCircleMember}
       myPartnerStatus={ctx.myPartnerStatus}
       myFriendsStatus={ctx.myFriendsStatus}
       activityFeed={ctx.activityFeed}
@@ -252,7 +262,10 @@ const MapTabRoute: React.FC<{ navigation: { navigate: (name: 'Dashboard', params
       partner={ctx.partnerPerson}
       friends={ctx.friendPeople}
       savedPlaces={ctx.places}
+      partnerGroupId={ctx.partnerGroup?.id ?? null}
+      circleGroupId={ctx.circleGroup?.id ?? null}
       focusUserId={ctx.mapFocusUserId}
+      onClearFocusUser={() => ctx.setMapFocusUserId(null)}
       onOpenDirections={(lat, lng) => ctx.onOpenDirections(lat, lng)}
       onQuickBuzz={(groupType, uid) =>
         void ctx.onSendBuzz(groupType, 'short', [uid])
@@ -296,6 +309,7 @@ const SettingsTabRoute: React.FC = () => {
       overlayPermissionGranted={ctx.overlayPermissionGranted}
       batteryOptimizationIgnored={ctx.batteryOptimizationIgnored}
       pushTokenRegistered={ctx.pushTokenRegistered}
+      usageStatsGranted={ctx.usageStatsGranted}
       onToggleFloatingPartner={(enabled) =>
         void ctx.onProfilePatch({ floatingPartnerEnabled: enabled })
       }
@@ -309,16 +323,17 @@ const SettingsTabRoute: React.FC = () => {
         void ctx.onProfilePatch({ shareWithFriends: enabled })
       }
       onChangePartnerAvatar={(avatar: AvatarConfig) =>
-        void ctx.onProfilePatch({ partnerAvatar: avatar })
+        ctx.onProfilePatch({ partnerAvatar: avatar })
       }
       onChangeFriendAvatar={(avatar: AvatarConfig) =>
-        void ctx.onProfilePatch({ friendAvatar: avatar })
+        ctx.onProfilePatch({ friendAvatar: avatar })
       }
       onChangeDistanceUnit={(unit: DistanceUnit) =>
         void ctx.onProfilePatch({ distanceUnit: unit })
       }
       onRequestOverlayPermission={ctx.onRequestOverlayPermission}
       onRequestBatteryOptimization={ctx.onRequestBatteryOptimization}
+      onRequestUsageStatsPermission={ctx.onRequestUsageStatsPermission}
       onOpenPairing={ctx.onOpenPairing}
       onUnpairPartner={ctx.onUnpairPartner}
       onLeaveCircle={ctx.onLeaveCircle}
@@ -444,6 +459,7 @@ const MainTabsHost: React.FC = React.memo(() => {
 function deriveReaction(
   loc: LocationSnapshot | null | undefined,
   activeSpeech: SpeechBubbleMessage | null | undefined,
+  stale = false,
 ): AvatarReaction {
   if (activeSpeech?.reason === 'buzz') {
     return activeSpeech.text.includes('SOS') || activeSpeech.emoji === '🚨'
@@ -451,11 +467,16 @@ function deriveReaction(
       : 'buzzed';
   }
   if (!loc) return 'idle';
+  if (stale || loc.movementState === 'sleeping') return 'sleepy';
   if (loc.isCharging) return 'charging';
   if (loc.batteryLevel <= 15) return 'low_battery';
   if (loc.movementState === 'driving') return 'driving';
-  if (loc.movementState === 'walking') return 'walking';
-  return 'sleepy';
+  if (loc.movementState === 'walking' || loc.movementState === 'running') {
+    return 'walking';
+  }
+  if (loc.movementState === 'gaming') return 'gaming';
+  if (loc.movementState === 'using_phone') return 'using_phone';
+  return 'idle';
 }
 
 export default function App() {
@@ -470,8 +491,10 @@ export default function App() {
     overlayGranted: false,
   });
   const [batteryOptIgnored, setBatteryOptIgnored] = useState(false);
+  const [usageStatsGranted, setUsageStatsGranted] = useState(false);
   const [pushTokenRegistered, setPushTokenRegistered] = useState(false);
   const [groupsLoaded, setGroupsLoaded] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const [connection, setConnection] = useState<ConnectionStatus>(
     getConnectionStatus(),
@@ -567,11 +590,12 @@ export default function App() {
 
   const refreshPermissions = useCallback(async () => {
     try {
-      const [loc, notif, overlay, batteryIgnored] = await Promise.all([
+      const [loc, notif, overlay, batteryIgnored, usageGranted] = await Promise.all([
         Location.getForegroundPermissionsAsync(),
         Notifications.getPermissionsAsync(),
         FloatingAvatarBridge.hasOverlayPermission(),
         FloatingAvatarBridge.isIgnoringBatteryOptimizations(),
+        FloatingAvatarBridge.hasUsageStatsPermission(),
       ]);
       setPermissions({
         locationGranted: loc.status === 'granted',
@@ -579,20 +603,33 @@ export default function App() {
         overlayGranted: overlay,
       });
       setBatteryOptIgnored(batteryIgnored);
+      setUsageStatsGranted(usageGranted);
     } catch {
       // Non-fatal in non-native environments
     }
   }, []);
 
-  // Re-check overlay & battery permissions whenever app returns to foreground
+  // Re-check permissions & refresh group rosters when returning to foreground
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void refreshPermissions();
+        if (profile?.id) {
+          void refreshGroups();
+        }
+        setNowTick(Date.now());
       }
     });
     return () => sub.remove();
-  }, [refreshPermissions]);
+  }, [refreshPermissions, refreshGroups, profile?.id]);
+
+  // 30-second foreground tick so stale/sleeping pin states update live
+  useEffect(() => {
+    const id = setInterval(() => {
+      setNowTick(Date.now());
+    }, 30_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Bootstrap auth, offline queue, notifications, and deep links
   useEffect(() => {
@@ -701,7 +738,10 @@ export default function App() {
       }
     });
     const unsubMyLoc = subscribeToMyLocation((sample) => {
-      void getBatterySnapshot().then((bat) => {
+      void Promise.all([
+        getBatterySnapshot(),
+        FloatingAvatarBridge.getDeviceActivity(),
+      ]).then(([bat, deviceActivity]) => {
         if (cancelled) return;
         setMyLocation({
           groupId: partnerGroupId ?? circleGroupId ?? 'self',
@@ -710,7 +750,10 @@ export default function App() {
           lng: sample.lng,
           accuracy: sample.accuracy,
           speedMps: sample.speedMps,
-          movementState: classifyMovement(sample.speedMps),
+          movementState: classifyMovement(sample.speedMps, {
+            accuracy: sample.accuracy,
+            deviceActivity,
+          }),
           batteryLevel: bat.level,
           isCharging: bat.isCharging,
           updatedAt: new Date(sample.timestamp).toISOString(),
@@ -767,7 +810,14 @@ export default function App() {
     if (circleGroupId) {
       groupIds.push(circleGroupId);
       unsubs.push(
-        subscribeToGroupMembers(circleGroupId, setCircleMembers),
+        subscribeToGroupMembers(circleGroupId, (members) => {
+          // If the creator removed this user from the circle, clear local circle state immediately
+          if (!members.some((m) => m.userId === profileId)) {
+            void refreshGroups();
+            return;
+          }
+          setCircleMembers(members);
+        }),
         subscribeToGroupLocations(circleGroupId, setCircleLocations),
         subscribeToStatuses(circleGroupId, setCircleStatuses),
       );
@@ -778,6 +828,21 @@ export default function App() {
     }
 
     if (groupIds.length > 0) {
+      // Live profile updates (partner or circle member changed their animal/color/name)
+      unsubs.push(
+        subscribeToProfileChanges(() => {
+          if (partnerGroupId) {
+            void fetchGroupMembers(partnerGroupId)
+              .then(setPartnerMembers)
+              .catch(() => undefined);
+          }
+          if (circleGroupId) {
+            void fetchGroupMembers(circleGroupId)
+              .then(setCircleMembers)
+              .catch(() => undefined);
+          }
+        }),
+      );
       // Places & geofencing
       Promise.all(groupIds.map((gid) => fetchPlaces(gid))).then((all) => {
         setPlaces(all.flat());
@@ -905,7 +970,7 @@ export default function App() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [profile?.id, partnerGroup?.id, circleGroup?.id, setSpeechBubbleForUser]);
+  }, [profile?.id, partnerGroup?.id, circleGroup?.id, setSpeechBubbleForUser, refreshGroups]);
 
   // Build Partner & Friend DashboardPerson view models + ~1 km proximity speech bubble alerts
   const buildPerson = useCallback(
@@ -934,6 +999,8 @@ export default function App() {
           ? member.profile?.partnerAvatar
           : member.profile?.friendAvatar;
 
+      const stale = loc ? isLocationStale(loc.updatedAt, nowTick) : false;
+
       return {
         userId: member.userId,
         displayName: member.profile?.displayName ?? 'Friend',
@@ -941,7 +1008,7 @@ export default function App() {
         color: avatarCfg?.color,
         location: loc,
         status,
-        reaction: deriveReaction(loc, activeSpeech),
+        reaction: deriveReaction(loc, activeSpeech, stale),
         speechBubble: activeSpeech,
         distanceMeters,
         etaText:
@@ -949,10 +1016,10 @@ export default function App() {
             ? estimateRoughEta(distanceMeters, loc.movementState)
             : null,
         speedText: loc ? formatSpeed(loc.speedMps, unit) : null,
-        isStale: loc ? isLocationStale(loc.updatedAt) : false,
+        isStale: stale,
       };
     },
-    [myLocation, profile?.distanceUnit, speechByUserId],
+    [myLocation, profile?.distanceUnit, speechByUserId, nowTick],
   );
 
   const partnerPerson = useMemo<DashboardPerson | null>(() => {
@@ -1113,6 +1180,40 @@ export default function App() {
     friendUserIdsKey,
   ]);
 
+  const myPartnerStatus = useMemo(
+    () => partnerStatuses.find((s) => s.userId === profile?.id) ?? null,
+    [partnerStatuses, profile?.id],
+  );
+  const myFriendsStatus = useMemo(
+    () => circleStatuses.find((s) => s.userId === profile?.id) ?? null,
+    [circleStatuses, profile?.id],
+  );
+
+  // Partner-only status thought bubble (partner's active status when paired, or own preview when solo)
+  const activePartnerThoughtStatus = useMemo(() => {
+    const candidate = partnerPerson ? partnerPerson.status : myPartnerStatus;
+    if (!candidate) return null;
+    return isStatusActive(candidate, nowTick) ? candidate : null;
+  }, [partnerPerson, myPartnerStatus, nowTick]);
+
+  const partnerThoughtText = useMemo(() => {
+    if (!activePartnerThoughtStatus) return null;
+    const parts = [
+      activePartnerThoughtStatus.emoji?.trim(),
+      activePartnerThoughtStatus.message?.trim(),
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(' ').slice(0, 80) : null;
+  }, [activePartnerThoughtStatus]);
+
+  // Clear partner thought bubble promptly if it expires while app is open
+  useEffect(() => {
+    if (!activePartnerThoughtStatus) return;
+    const msLeft = Date.parse(activePartnerThoughtStatus.expiresAt) - Date.now();
+    if (!Number.isFinite(msLeft) || msLeft <= 0) return;
+    const t = setTimeout(() => setNowTick(Date.now()), Math.min(msLeft + 250, 2_147_483_000));
+    return () => clearTimeout(t);
+  }, [activePartnerThoughtStatus]);
+
   // Sync dual Android floating bubbles whenever profile or live partner/friend data changes
   useEffect(() => {
     if (!profile || !groupsLoaded) return;
@@ -1120,14 +1221,16 @@ export default function App() {
     void FloatingAvatarBridge.updateBubble({
       bubbleType: 'partner',
       visible: partnerVisible,
-      animal: partnerPerson?.animal ?? profile.partnerAvatar.animal,
-      accentColor: partnerPerson?.color ?? profile.partnerAvatar.color,
+      // Always honor the user's chosen Partner Avatar from Settings
+      animal: profile.partnerAvatar.animal,
+      accentColor: profile.partnerAvatar.color,
       label: partnerPerson?.displayName ?? profile.displayName ?? 'Partner',
       batteryLevel: partnerPerson?.location?.batteryLevel ?? null,
       isCharging: partnerPerson?.location?.isCharging ?? false,
       moodEmoji: partnerPerson?.status?.emoji ?? null,
       reaction: partnerPerson?.reaction ?? 'idle',
       speechText: partnerPerson?.speechBubble?.text ?? null,
+      thoughtText: partnerThoughtText,
     });
 
     const leadFriend = friendPeople[0] ?? null;
@@ -1137,8 +1240,9 @@ export default function App() {
     void FloatingAvatarBridge.updateBubble({
       bubbleType: 'circle',
       visible: circleVisible,
-      animal: leadFriend?.animal ?? profile.friendAvatar.animal,
-      accentColor: leadFriend?.color ?? profile.friendAvatar.color,
+      // Bug fix: Always honor the user's chosen Friend Circle Avatar from Settings
+      animal: profile.friendAvatar.animal,
+      accentColor: profile.friendAvatar.color,
       label: circleGroup?.name ?? 'Friends',
       memberCount: friendPeople.length + 1,
       batteryLevel: leadFriend?.location?.batteryLevel ?? null,
@@ -1146,8 +1250,10 @@ export default function App() {
       moodEmoji: leadFriend?.status?.emoji ?? null,
       reaction: leadFriend?.reaction ?? 'idle',
       speechText: leadFriend?.speechBubble?.text ?? null,
+      // Strictly never show thought bubble on the Friend Circle widget
+      thoughtText: null,
     });
-  }, [profile, groupsLoaded, partnerPerson, friendPeople, circleGroup?.name]);
+  }, [profile, groupsLoaded, partnerPerson, friendPeople, circleGroup?.name, partnerThoughtText]);
 
   // Handlers
   const handleCompleteOnboarding = async (result: OnboardingResult) => {
@@ -1305,17 +1411,39 @@ export default function App() {
 
   const handleProfilePatch = async (patch: Partial<UserProfile>) => {
     if (!profile) return;
-    const updated = await updateMyProfile(patch);
-    setProfile(updated);
+    try {
+      const updated = await updateMyProfile(patch);
+      setProfile(updated);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not update settings.';
+      Alert.alert('Update Failed', message);
+      throw err;
+    }
   };
 
-  const myPartnerStatus = useMemo(
-    () => partnerStatuses.find((s) => s.userId === profile?.id) ?? null,
-    [partnerStatuses, profile?.id],
+  const handleRemoveCircleMember = useCallback(
+    async (targetUserId: string) => {
+      if (!circleGroup) return;
+      try {
+        await removeCircleMember(circleGroup.id, targetUserId);
+        setCircleMembers((prev) =>
+          prev.filter((m) => m.userId !== targetUserId),
+        );
+        const fresh = await fetchGroupMembers(circleGroup.id);
+        setCircleMembers(fresh);
+      } catch (err) {
+        Alert.alert(
+          'Could Not Remove Member',
+          err instanceof Error ? err.message : 'Please try again.',
+        );
+      }
+    },
+    [circleGroup],
   );
-  const myFriendsStatus = useMemo(
-    () => circleStatuses.find((s) => s.userId === profile?.id) ?? null,
-    [circleStatuses, profile?.id],
+
+  const isCircleCreator = Boolean(
+    circleGroup && profile && circleGroup.createdBy === profile.id,
   );
 
   const isPushTokenRegistered =
@@ -1344,6 +1472,9 @@ export default function App() {
       overlayPermissionGranted: permissions.overlayGranted,
       batteryOptimizationIgnored: batteryOptIgnored,
       pushTokenRegistered: isPushTokenRegistered,
+      usageStatsGranted,
+      isCircleCreator,
+      onRemoveCircleMember: handleRemoveCircleMember,
       onSendBuzz: handleSendBuzz,
       onAvatarTap: (groupType, userId) => {
         void handleSendBuzz(groupType, 'short', [userId]).catch(() => {
@@ -1379,6 +1510,11 @@ export default function App() {
           refreshPermissions,
         );
       },
+      onRequestUsageStatsPermission: () => {
+        void FloatingAvatarBridge.requestUsageStatsPermission().then(
+          refreshPermissions,
+        );
+      },
       onUnpairPartner: async () => {
         if (!partnerGroup) return;
         await leaveGroup(partnerGroup.id);
@@ -1407,6 +1543,9 @@ export default function App() {
     lastNormalBuzzAtMs,
     permissions.overlayGranted,
     batteryOptIgnored,
+    usageStatsGranted,
+    isCircleCreator,
+    handleRemoveCircleMember,
     isPushTokenRegistered,
     handleSendBuzz,
     navRef,

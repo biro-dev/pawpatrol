@@ -37,6 +37,9 @@ interface NativeFloatingAvatarModule extends NativeModule {
   triggerBackgroundVibration(patternMs: number[]): Promise<void>;
   stopAllBubbles(): Promise<void>;
   syncBuzzContext?(contextJson: string): Promise<void>;
+  getDeviceActivity?(): Promise<string>;
+  hasUsageStatsPermission?(): Promise<boolean>;
+  requestUsageStatsPermission?(): Promise<void>;
 }
 
 const lastBubbleStates: Partial<Record<GroupType, FloatingBubbleState>> = {};
@@ -91,6 +94,10 @@ function normalizeBubbleState(state: FloatingBubbleState): FloatingBubbleState {
       state.speechDurationMs > 0
         ? Math.round(state.speechDurationMs)
         : DEFAULT_SPEECH_DURATION_MS,
+    thoughtText:
+      bubbleType === 'partner' && state.thoughtText?.trim()
+        ? state.thoughtText.trim().slice(0, 80)
+        : null,
   };
 }
 
@@ -174,7 +181,7 @@ export async function hideBubble(bubbleType: GroupType): Promise<void> {
   const normalizedType = normalizeBubbleType(bubbleType);
   const previous = lastBubbleStates[normalizedType];
   const hiddenState: FloatingBubbleState = previous
-    ? { ...previous, visible: false, speechText: null }
+    ? { ...previous, visible: false, speechText: null, thoughtText: null }
     : {
         bubbleType: normalizedType,
         visible: false,
@@ -186,6 +193,7 @@ export async function hideBubble(bubbleType: GroupType): Promise<void> {
         moodEmoji: null,
         reaction: 'idle',
         speechText: null,
+        thoughtText: null,
       };
   await updateBubble(hiddenState);
 }
@@ -271,6 +279,47 @@ export async function syncBuzzContext(ctx: NativeBuzzContext | null): Promise<vo
 }
 
 /**
+ * Returns native Android device state when stationary: 'sleeping' (screen off/locked),
+ * 'gaming' (if Usage Access granted and a game is in foreground), or 'using_phone'.
+ */
+export async function getDeviceActivity(): Promise<'sleeping' | 'gaming' | 'using_phone' | null> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.getDeviceActivity !== 'function') {
+    return null;
+  }
+  try {
+    const raw = await nativeModule.getDeviceActivity();
+    if (raw === 'sleeping' || raw === 'gaming' || raw === 'using_phone') {
+      return raw;
+    }
+    return 'using_phone';
+  } catch {
+    return null;
+  }
+}
+
+export async function hasUsageStatsPermission(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.hasUsageStatsPermission !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(await nativeModule.hasUsageStatsPermission());
+  } catch {
+    return false;
+  }
+}
+
+export async function requestUsageStatsPermission(): Promise<void> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.requestUsageStatsPermission !== 'function') {
+    logUnavailable('requestUsageStatsPermission');
+    return;
+  }
+  await nativeModule.requestUsageStatsPermission();
+}
+
+/**
  * Subscribes to native floating bubble gesture events (`tap`, `longPress`, `dismissed`).
  * Returns an unsubscribe callback (safe no-op outside Android dev builds).
  */
@@ -334,6 +383,9 @@ export const FloatingAvatarBridge = {
   triggerBackgroundVibration,
   stopAllBubbles,
   syncBuzzContext,
+  getDeviceActivity,
+  hasUsageStatsPermission,
+  requestUsageStatsPermission,
   addFloatingAvatarListener,
   addBubbleDismissListener,
 };

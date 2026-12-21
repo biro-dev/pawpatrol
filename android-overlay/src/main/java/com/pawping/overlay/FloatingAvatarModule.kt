@@ -268,6 +268,38 @@ class FloatingAvatarModule(
     }
 
     @ReactMethod
+    fun getDeviceActivity(promise: Promise) {
+        try {
+            promise.resolve(DeviceActivityHelper.getDeviceActivity(reactApplicationContext))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed detecting device activity", e)
+            promise.resolve(DeviceActivityHelper.ACTIVITY_USING_PHONE)
+        }
+    }
+
+    @ReactMethod
+    fun hasUsageStatsPermission(promise: Promise) {
+        try {
+            promise.resolve(DeviceActivityHelper.hasUsageStatsPermission(reactApplicationContext))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed checking usage stats permission", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun requestUsageStatsPermission(promise: Promise) {
+        try {
+            val intent = DeviceActivityHelper.buildUsageAccessIntent(reactApplicationContext)
+            launchSettingsIntent(intent)
+            promise.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed opening usage access settings", e)
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
     fun addListener(eventName: String) {
         // Required for React Native NativeEventEmitter compatibility.
     }

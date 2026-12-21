@@ -28,32 +28,45 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   'android.permission.RECEIVE_BOOT_COMPLETED',
+  'android.permission.PACKAGE_USAGE_STATS',
 ];
 
 const KOTLIN_SOURCE_FILES = [
   'AvatarBubbleView.kt',
   'BootReceiver.kt',
+  'DeviceActivityHelper.kt',
   'FloatingAvatarService.kt',
   'FloatingAvatarModule.kt',
   'FloatingAvatarPackage.kt',
 ];
 
 function ensureManifestPermissions(androidManifest) {
+  if (!androidManifest.manifest.$) {
+    androidManifest.manifest.$ = {};
+  }
+  if (!androidManifest.manifest.$['xmlns:tools']) {
+    androidManifest.manifest.$['xmlns:tools'] = 'http://schemas.android.com/tools';
+  }
   if (!Array.isArray(androidManifest.manifest['uses-permission'])) {
     androidManifest.manifest['uses-permission'] = [];
   }
   const existingPermissions = androidManifest.manifest['uses-permission'];
 
   for (const permission of REQUIRED_PERMISSIONS) {
-    const alreadyPresent = existingPermissions.some(
+    const existing = existingPermissions.find(
       (item) => item && item.$ && item.$['android:name'] === permission,
     );
-    if (!alreadyPresent) {
-      existingPermissions.push({
-        $: {
-          'android:name': permission,
-        },
-      });
+    if (!existing) {
+      const attrs = { 'android:name': permission };
+      if (permission === 'android.permission.PACKAGE_USAGE_STATS') {
+        attrs['tools:ignore'] = 'ProtectedPermissions';
+      }
+      existingPermissions.push({ $: attrs });
+    } else if (
+      permission === 'android.permission.PACKAGE_USAGE_STATS' &&
+      !existing.$['tools:ignore']
+    ) {
+      existing.$['tools:ignore'] = 'ProtectedPermissions';
     }
   }
 }

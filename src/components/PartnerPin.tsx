@@ -8,6 +8,7 @@ import {
   SpeechBubbleMessage,
 } from '../types/models';
 import { cozyColors, cozyRadii, cozyShadows } from '../theme/cozyTheme';
+import { getActivityMeta } from '../utils/movement';
 import { AnimalAvatar } from './AnimalAvatar';
 import { SpeechBubble } from './SpeechBubble';
 
@@ -19,6 +20,7 @@ export interface PartnerPinProps {
   batteryLevel?: number | null;
   isCharging?: boolean;
   movementState?: MovementState;
+  statusPresetKey?: string | null;
   reaction?: AvatarReaction;
   speechBubble?: SpeechBubbleMessage | null;
   moodEmoji?: string | null;
@@ -27,18 +29,6 @@ export interface PartnerPinProps {
   onPress?: () => void;
   onHoldOpenDashboard?: () => void;
   style?: ViewStyle;
-}
-
-function getMovementIcon(state: MovementState): string {
-  switch (state) {
-    case 'driving':
-      return '🚗';
-    case 'walking':
-      return '🚶';
-    case 'stationary':
-    default:
-      return '🛋️';
-  }
 }
 
 export function getBatteryPillColors(
@@ -88,6 +78,7 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
   batteryLevel,
   isCharging = false,
   movementState = 'stationary',
+  statusPresetKey = null,
   reaction,
   speechBubble,
   moodEmoji,
@@ -97,17 +88,23 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
   onHoldOpenDashboard,
   style,
 }) => {
+  const activity = getActivityMeta(movementState, {
+    isStale,
+    statusPresetKey,
+    statusEmoji: moodEmoji,
+  });
+
   const effectiveReaction: AvatarReaction =
     reaction ??
-    (isStale
+    (activity.state === 'sleeping'
       ? 'sleepy'
       : typeof batteryLevel === 'number' && batteryLevel <= 15 && !isCharging
         ? 'low_battery'
         : isCharging
           ? 'charging'
-          : movementState === 'driving'
+          : activity.state === 'driving'
             ? 'driving'
-            : movementState === 'walking'
+            : activity.state === 'walking' || activity.state === 'running'
               ? 'walking'
               : 'idle');
 
@@ -135,7 +132,7 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
         </View>
       )}
 
-      {/* Avatar circle with selected halo */}
+      {/* Avatar circle with selected halo + live activity indicator badge */}
       <View
         style={[
           styles.avatarHolder,
@@ -157,9 +154,20 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
           moodEmoji={moodEmoji}
           interactive={false}
         />
+        <View
+          style={[
+            styles.activityBadge,
+            {
+              backgroundColor: activity.bg,
+              borderColor: activity.border,
+            },
+          ]}
+        >
+          <Text style={styles.activityBadgeIcon}>{activity.icon}</Text>
+        </View>
       </View>
 
-      {/* Compact pill with name, movement icon, and battery % */}
+      {/* Compact pill with name, live activity, and battery % */}
       <View
         style={[
           styles.infoPill,
@@ -167,7 +175,6 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
           isStale && styles.infoPillStale,
         ]}
       >
-        <Text style={styles.movementIcon}>{getMovementIcon(movementState)}</Text>
         <Text numberOfLines={1} style={styles.nameText}>
           {name}
         </Text>
@@ -188,6 +195,24 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
             </Text>
           </View>
         )}
+      </View>
+
+      {/* Small live activity label right beneath the name pill */}
+      <View
+        style={[
+          styles.activityTag,
+          {
+            backgroundColor: activity.bg,
+            borderColor: activity.border,
+          },
+        ]}
+      >
+        <Text
+          numberOfLines={1}
+          style={[styles.activityTagText, { color: activity.textColor }]}
+        >
+          {activity.shortLabel}
+        </Text>
       </View>
 
       {/* Map pin pointer dot */}
@@ -219,6 +244,34 @@ const styles = StyleSheet.create({
     padding: 2,
     borderWidth: 2,
     borderColor: 'transparent',
+    position: 'relative',
+  },
+  activityBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -5,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...cozyShadows.soft,
+  },
+  activityBadgeIcon: {
+    fontSize: 11.5,
+  },
+  activityTag: {
+    marginTop: 2,
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: cozyRadii.pill,
+    borderWidth: 1,
+    ...cozyShadows.soft,
+  },
+  activityTagText: {
+    fontSize: 9.5,
+    fontWeight: '800',
   },
   infoPill: {
     marginTop: -6,

@@ -356,6 +356,7 @@ class FloatingAvatarService : Service() {
             return
         }
         val holder = if (existing != null) {
+            existing.view.speechBelow = existing.anchorY - existing.view.estimatedSpeechHeight() < systemInsets().top
             existing.view.applyState(state)
             existing
         } else {
@@ -568,6 +569,7 @@ class FloatingAvatarService : Service() {
         h.anchorY = prefs.getInt("${type}_y", defaultY)
         h.anchorX = if (view.dockedRight) screen.x - view.boxWidth - ins.right else ins.left
         clampAnchor(h)
+        view.speechBelow = h.anchorY - view.estimatedSpeechHeight() < ins.top
 
         view.listener = object : AvatarBubbleView.Listener {
             override fun onBubbleLayoutChanged(view: AvatarBubbleView) = applyLayout(h)
@@ -650,6 +652,7 @@ class FloatingAvatarService : Service() {
         val minY = max(0, ins.top - dp(16))
         val maxY = max(minY, screen.y - ins.bottom - h.view.boxHeight)
         val targetY = h.anchorY.coerceIn(minY, maxY)
+        h.view.speechBelow = targetY - h.view.estimatedSpeechHeight() < ins.top
         h.snapAnimator?.cancel()
         if (!animate) {
             h.anchorX = targetX
@@ -714,6 +717,12 @@ class FloatingAvatarService : Service() {
                         // tapping the speech bubble just dismisses it
                         ignoreGesture = true
                         h.view.hideSpeech()
+                        return@setOnTouchListener true
+                    }
+                    if (h.view.isPointInThought(e.x, e.y) && !h.view.isPointOnAvatar(e.x, e.y)) {
+                        // tapping the partner thought cloud tucks it away until status changes
+                        ignoreGesture = true
+                        h.view.dismissThoughtForCurrentStatus()
                         return@setOnTouchListener true
                     }
                     h.snapAnimator?.cancel()

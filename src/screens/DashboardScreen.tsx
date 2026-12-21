@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Linking,
   Pressable,
   ScrollView,
@@ -24,6 +25,7 @@ import {
 } from '../types/models';
 import { getAnimalMeta } from '../constants/animals';
 import { QuickStatusPreset } from '../constants/presets';
+import { getActivityMeta } from '../utils/movement';
 import {
   cozyColors,
   cozyRadii,
@@ -57,6 +59,8 @@ export interface DashboardScreenProps {
   partner?: DashboardPerson | null;
   friends: DashboardPerson[];
   circleName?: string | null;
+  isCircleCreator?: boolean;
+  onRemoveCircleMember?: (userId: string) => void | Promise<void>;
   myPartnerStatus?: UserStatus | null;
   myFriendsStatus?: UserStatus | null;
   activityFeed: ActivityFeedItem[];
@@ -98,18 +102,6 @@ function formatDistanceLocal(
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
-function getMovementShort(state: MovementState | undefined): string {
-  switch (state) {
-    case 'driving':
-      return '🚗 Driving';
-    case 'walking':
-      return '🚶 Walking';
-    case 'stationary':
-    default:
-      return '🛋️ Still';
-  }
-}
-
 function formatRelativeTime(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
   if (Number.isNaN(diffSec) || diffSec < 45) return 'now';
@@ -132,6 +124,8 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
   partner = null,
   friends,
   circleName = 'Friend Circle',
+  isCircleCreator = false,
+  onRemoveCircleMember,
   myPartnerStatus = null,
   myFriendsStatus = null,
   activityFeed,
@@ -199,9 +193,15 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
     const isSelectedFriend =
       cardGroupType === 'circle' && selectedFriendId === person.userId;
 
+    const activity = getActivityMeta(loc?.movementState, {
+      isStale: person.isStale,
+      statusPresetKey: person.status?.presetKey,
+      statusEmoji: person.status?.emoji,
+    });
+
     const effectiveReaction: AvatarReaction =
       person.reaction ??
-      (person.isStale
+      (activity.state === 'sleeping'
         ? 'sleepy'
         : typeof loc?.batteryLevel === 'number' &&
             loc.batteryLevel <= 15 &&
@@ -209,9 +209,9 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
           ? 'low_battery'
           : loc?.isCharging
             ? 'charging'
-            : loc?.movementState === 'driving'
+            : activity.state === 'driving'
               ? 'driving'
-              : loc?.movementState === 'walking'
+              : activity.state === 'walking' || activity.state === 'running'
                 ? 'walking'
                 : 'idle');
 
@@ -233,9 +233,25 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
 
     const metaParts = [
       batteryText,
-      getMovementShort(loc?.movementState),
+      `${activity.icon} ${activity.label}`,
       distanceLabel !== '--' ? `📍 ${distanceLabel}` : null,
     ].filter(Boolean);
+
+    const confirmRemoveFriend = () => {
+      if (!onRemoveCircleMember) return;
+      Alert.alert(
+        `Remove ${person.displayName}?`,
+        `${person.displayName} will be removed from ${circleName || 'your Friend Circle'} and stop seeing the circle's location.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: () => void onRemoveCircleMember(person.userId),
+          },
+        ],
+      );
+    };
 
     return (
       <Pressable
@@ -307,6 +323,17 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
                   <Text style={styles.actionChipText}>🗺️ Map</Text>
                 </Pressable>
               )}
+
+              {cardGroupType === 'circle' &&
+                isCircleCreator &&
+                onRemoveCircleMember && (
+                  <Pressable
+                    onPress={confirmRemoveFriend}
+                    style={[styles.actionChip, styles.removeChip]}
+                  >
+                    <Text style={styles.removeChipText}>Remove</Text>
+                  </Pressable>
+                )}
             </View>
           </View>
         </View>
@@ -398,6 +425,16 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
           )
         ) : friends.length > 0 ? (
           <View style={styles.friendsList}>
+            {isCircleCreator && (
+              <View style={styles.circleCreatorRow}>
+                <Text style={styles.circleCreatorName} numberOfLines={1}>
+                  {circleName || 'Friend Circle'}
+                </Text>
+                <View style={styles.creatorBadge}>
+                  <Text style={styles.creatorBadgeText}>👑 Creator</Text>
+                </View>
+              </View>
+            )}
             {friends.map((friend) => renderPersonCard(friend, 'circle', false))}
           </View>
         ) : (
@@ -620,6 +657,7 @@ const styles = StyleSheet.create({
   },
   actionChipsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginTop: 4,
   },
@@ -634,8 +672,43 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: cozyColors.text,
   },
+  removeChip: {
+    backgroundColor: cozyColors.dangerSoft,
+    borderWidth: 1,
+    borderColor: cozyColors.danger,
+  },
+  removeChipText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: cozyColors.dangerDeep,
+  },
   friendsList: {
     gap: 12,
+  },
+  circleCreatorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  circleCreatorName: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: cozyColors.textSecondary,
+    flex: 1,
+  },
+  creatorBadge: {
+    backgroundColor: cozyColors.butterSoft,
+    borderColor: cozyColors.warning,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: cozyRadii.pill,
+  },
+  creatorBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#8F5B08',
   },
   emptyCard: {
     backgroundColor: cozyColors.surface,

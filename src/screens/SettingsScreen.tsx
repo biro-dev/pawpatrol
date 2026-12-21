@@ -39,15 +39,17 @@ export interface SettingsScreenProps {
   overlayPermissionGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
   pushTokenRegistered?: boolean;
+  usageStatsGranted?: boolean;
   onToggleFloatingPartner: (enabled: boolean) => void;
   onToggleFloatingFriends: (enabled: boolean) => void;
   onToggleShareWithPartner: (shareEnabled: boolean) => void;
   onToggleShareWithFriends: (shareEnabled: boolean) => void;
-  onChangePartnerAvatar: (avatar: AvatarConfig) => void;
-  onChangeFriendAvatar: (avatar: AvatarConfig) => void;
+  onChangePartnerAvatar: (avatar: AvatarConfig) => void | Promise<void>;
+  onChangeFriendAvatar: (avatar: AvatarConfig) => void | Promise<void>;
   onChangeDistanceUnit: (unit: DistanceUnit) => void;
   onRequestOverlayPermission?: () => void;
   onRequestBatteryOptimization?: () => void;
+  onRequestUsageStatsPermission?: () => void;
   onOpenPairing?: (tab: 'partner' | 'friends') => void;
   onUnpairPartner: () => void | Promise<void>;
   onLeaveCircle: () => void | Promise<void>;
@@ -62,6 +64,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   overlayPermissionGranted = true,
   batteryOptimizationIgnored = false,
   pushTokenRegistered = false,
+  usageStatsGranted = false,
   onToggleFloatingPartner,
   onToggleFloatingFriends,
   onToggleShareWithPartner,
@@ -71,6 +74,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onChangeDistanceUnit,
   onRequestOverlayPermission,
   onRequestBatteryOptimization,
+  onRequestUsageStatsPermission,
   onOpenPairing,
   onUnpairPartner,
   onLeaveCircle,
@@ -82,6 +86,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     profile.partnerAvatar,
   );
   const [duplicateNote, setDuplicateNote] = useState<string | null>(null);
+  const [savingAvatar, setSavingAvatar] = useState(false);
 
   const openAvatarPicker = (slot: 'partner' | 'friends') => {
     setEditingSlot(slot);
@@ -113,14 +118,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     });
   };
 
-  const handleSaveAvatar = () => {
-    if (!editingSlot) return;
-    if (editingSlot === 'partner') {
-      onChangePartnerAvatar(draftAvatar);
-    } else {
-      onChangeFriendAvatar(draftAvatar);
+  const handleSaveAvatar = async () => {
+    if (!editingSlot || savingAvatar) return;
+    setSavingAvatar(true);
+    setDuplicateNote(null);
+    try {
+      if (editingSlot === 'partner') {
+        await onChangePartnerAvatar(draftAvatar);
+      } else {
+        await onChangeFriendAvatar(draftAvatar);
+      }
+      setEditingSlot(null);
+    } catch (err) {
+      setDuplicateNote(
+        err instanceof Error
+          ? err.message
+          : 'Could not save avatar right now. Please try again.',
+      );
+    } finally {
+      setSavingAvatar(false);
     }
-    setEditingSlot(null);
   };
 
   const confirmUnpairPartner = () => {
@@ -307,6 +324,43 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </Text>
             </View>
           </View>
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={onRequestUsageStatsPermission}
+            disabled={!onRequestUsageStatsPermission}
+            style={styles.toggleRow}
+          >
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>
+                🎮 Detect Gaming Activity on Map
+              </Text>
+              <Text style={styles.toggleSub}>
+                {usageStatsGranted
+                  ? 'Shows 🎮 Playing a game when you play games'
+                  : 'Optional Usage Access to show when you are gaming'}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.statusPill,
+                usageStatsGranted
+                  ? styles.statusPillActive
+                  : styles.statusPillAction,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusPillText,
+                  usageStatsGranted
+                    ? styles.statusPillTextActive
+                    : styles.statusPillTextAction,
+                ]}
+              >
+                {usageStatsGranted ? 'Active' : 'Tap to allow'}
+              </Text>
+            </View>
+          </Pressable>
         </View>
 
         {/* Independent Pause Sharing Toggles */}
@@ -615,7 +669,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <Text style={styles.cancelBtnText}>Cancel</Text>
               </Pressable>
               <Pressable
-                onPress={handleSaveAvatar}
+                disabled={savingAvatar}
+                onPress={() => void handleSaveAvatar()}
                 style={[
                   styles.saveBtn,
                   {
@@ -623,10 +678,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       editingSlot === 'partner'
                         ? cozyColors.partner
                         : cozyColors.friends,
+                    opacity: savingAvatar ? 0.6 : 1,
                   },
                 ]}
               >
-                <Text style={styles.saveBtnText}>Save Avatar</Text>
+                <Text style={styles.saveBtnText}>
+                  {savingAvatar ? 'Saving…' : 'Save Avatar'}
+                </Text>
               </Pressable>
             </View>
           </View>

@@ -20,6 +20,10 @@ import { getBatterySnapshot } from './batteryService';
 import { getCurrentUserId } from './authService';
 import { fetchGroupMembers } from './groupService';
 import { submitMutation } from './offlineQueueService';
+import { classifyMovement, smoothSpeed } from '../utils/movement';
+import { FloatingAvatarBridge } from '../native/FloatingAvatarBridge';
+
+export { classifyMovement };
 
 // -----------------------------------------------------------------------------
 // Constants
@@ -62,13 +66,6 @@ export function haversineMeters(aLat: number, aLng: number, bLat: number, bLng: 
   const dLng = toRad(bLng - aLng);
   const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
-}
-
-/** Speed (m/s) -> movement state. <0.6 stationary, <4 walking (~14 km/h), else driving. */
-export function classifyMovement(speedMps: number | null | undefined): MovementState {
-  if (speedMps == null || !Number.isFinite(speedMps) || speedMps < 0.6) return 'stationary';
-  if (speedMps < 4) return 'walking';
-  return 'driving';
 }
 
 /** Throttle rule: distance >= 15 m OR interval >= 15 s since the previous publish. */
@@ -141,6 +138,7 @@ const mapLocation = (r: LocationRow): LocationSnapshot => ({
 // -----------------------------------------------------------------------------
 let lastPublished: LocationSample | null = null;
 let lastKnown: LocationSample | null = null;
+const recentSpeeds: number[] = [];
 const myLocationEmitter = createEmitter<LocationSample>();
 const placeEventEmitter = createEmitter<PlaceEvent>();
 
@@ -192,8 +190,16 @@ export async function getTrackingTargets(): Promise<TrackingTarget[]> {
 export async function publishLocation(groupIds: string[], sample: LocationSample): Promise<LocationSnapshot[]> {
   const userId = await getCurrentUserId();
   if (!userId || groupIds.length === 0) return [];
-  const battery = await getBatterySnapshot();
-  const movementState = classifyMovement(sample.speedMps);
+  const [battery, deviceActivity] = await Promise.all([
+    getBatterySnapshot(),
+    FloatingAvatarBridge.getDeviceActivity(),
+  ]);
+  const smoothedSpeed =
+    recentSpeeds.length > 0 ? smoothSpeed(recentSpeeds) : sample.speedMps;
+  const movementState = classifyMovement(smoothedSpeed, {
+    accuracy: sample.accuracy,
+    deviceActivity,
+  });
   const updatedAt = new Date(sample.timestamp).toISOString();
 
   const snapshots: LocationSnapshot[] = groupIds.map((groupId) => ({
@@ -202,7 +208,7 @@ export async function publishLocation(groupIds: string[], sample: LocationSample
     lat: sample.lat,
     lng: sample.lng,
     accuracy: sample.accuracy,
-    speedMps: sample.speedMps,
+    speedMps: smoothedSpeed ?? sample.speedMps,
     movementState,
     batteryLevel: battery.level,
     isCharging: battery.isCharging,
@@ -215,6 +221,10 @@ export async function publishLocation(groupIds: string[], sample: LocationSample
 /** Apply throttling and publish to all current targets. Used by foreground + background paths. */
 export async function handleLocationFix(sample: LocationSample, force = false): Promise<boolean> {
   lastKnown = sample;
+  if (sample.speedMps != null && Number.isFinite(sample.speedMps) && sample.speedMps >= 0 && sample.accuracy <= 45) {
+    recentSpeeds.push(sample.speedMps);
+    if (recentSpeeds.length > 4) recentSpeeds.shift();
+  }
   myLocationEmitter.emit(sample);
   if (!force && !shouldPublishLocation(lastPublished, sample)) return false;
   const targets = await getTrackingTargets();
@@ -476,15 +486,17 @@ async function buildDemoLocations(groupId: string, drift = false): Promise<Locat
       if (Math.random() < 0.1) state.battery = Math.max(3, state.battery - 1);
     }
     const isMe = m.userId === me;
-    const moving = !isMe && idx % 2 === 0;
+    const demoActivities: MovementState[] = ['walking', 'gaming', 'running', 'sleeping', 'driving'];
+    const activity: MovementState = isMe ? 'using_phone' : demoActivities[idx % demoActivities.length];
+    const speedFor = activity === 'driving' ? 11.5 : activity === 'running' ? 3.2 : activity === 'walking' ? 1.3 : 0;
     out.push({
       groupId,
       userId: m.userId,
       lat: center.lat + (isMe ? 0 : state.dy),
       lng: center.lng + (isMe ? 0 : state.dx),
       accuracy: 12,
-      speedMps: moving ? 1.3 : 0,
-      movementState: moving ? 'walking' : 'stationary',
+      speedMps: speedFor,
+      movementState: activity,
       batteryLevel: isMe ? 100 : Math.round(state.battery),
       isCharging: !isMe && idx % 3 === 1,
       updatedAt: new Date().toISOString(),

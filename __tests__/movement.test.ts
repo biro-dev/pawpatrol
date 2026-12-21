@@ -1,6 +1,7 @@
 import {
   classifyMovement,
   formatSpeed,
+  getActivityMeta,
   isLocationStale,
   smoothSpeed,
 } from '../src/utils/movement';
@@ -29,23 +30,40 @@ describe('movement utilities', () => {
   });
 
   describe('classifyMovement', () => {
-    it('classifies null, negative, NaN, and < 0.5 as stationary', () => {
+    it('classifies null, negative, NaN, and < 0.7 as stationary (or deviceActivity)', () => {
       expect(classifyMovement(null)).toBe('stationary');
       expect(classifyMovement(-1)).toBe('stationary');
       expect(classifyMovement(Number.NaN)).toBe('stationary');
       expect(classifyMovement(0)).toBe('stationary');
-      expect(classifyMovement(0.49)).toBe('stationary');
+      expect(classifyMovement(0.69)).toBe('stationary');
+      expect(classifyMovement(0.2, { deviceActivity: 'sleeping' })).toBe('sleeping');
+      expect(classifyMovement(0.2, { deviceActivity: 'gaming' })).toBe('gaming');
+      expect(classifyMovement(0.2, { deviceActivity: 'using_phone' })).toBe('using_phone');
     });
 
-    it('classifies 0.5..2.5 inclusive as walking', () => {
-      expect(classifyMovement(0.5)).toBe('walking');
+    it('classifies 0.7..<2.3 as walking, 2.3..6.0 as running, and > 6.0 as driving', () => {
+      expect(classifyMovement(0.7)).toBe('walking');
       expect(classifyMovement(1.4)).toBe('walking');
-      expect(classifyMovement(2.5)).toBe('walking');
+      expect(classifyMovement(2.29)).toBe('walking');
+      expect(classifyMovement(2.3)).toBe('running');
+      expect(classifyMovement(4.2)).toBe('running');
+      expect(classifyMovement(6.0)).toBe('running');
+      expect(classifyMovement(6.1)).toBe('driving');
+      expect(classifyMovement(15)).toBe('driving');
     });
 
-    it('classifies > 2.5 as driving', () => {
-      expect(classifyMovement(2.51)).toBe('driving');
-      expect(classifyMovement(15)).toBe('driving');
+    it('ignores GPS speed spikes when accuracy > 45m', () => {
+      expect(classifyMovement(12, { accuracy: 80, deviceActivity: 'using_phone' })).toBe('using_phone');
+      expect(classifyMovement(12, { accuracy: 20 })).toBe('driving');
+    });
+  });
+
+  describe('getActivityMeta', () => {
+    it('maps stale locations to sleeping and gaming preset to gaming', () => {
+      expect(getActivityMeta('using_phone', { isStale: true }).state).toBe('sleeping');
+      expect(getActivityMeta('using_phone', { statusPresetKey: 'gaming' }).state).toBe('gaming');
+      expect(getActivityMeta('running').label).toBe('Running');
+      expect(getActivityMeta('driving').label).toBe('In a car');
     });
   });
 

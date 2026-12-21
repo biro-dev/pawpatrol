@@ -29,6 +29,9 @@ export type GroupErrorCode =
   | 'already_paired'
   | 'already_member'
   | 'not_a_member'
+  | 'not_group_creator'
+  | 'cannot_remove_self'
+  | 'member_not_found'
   | 'code_generation_failed'
   | 'unknown';
 
@@ -42,6 +45,9 @@ const FRIENDLY: Record<GroupErrorCode, string> = {
   already_paired: "You're already paired with a partner. Unpair first to join a new one.",
   already_member: "You're already in that group.",
   not_a_member: "You're not a member of that group.",
+  not_group_creator: 'Only the circle creator can remove members.',
+  cannot_remove_self: 'Use Leave Circle in Settings to leave your own circle.',
+  member_not_found: 'That person is no longer in the circle.',
   code_generation_failed: 'Could not generate a code. Please try again.',
   unknown: 'Something went wrong. Please try again.',
 };
@@ -102,6 +108,7 @@ interface GroupRow {
   type: GroupType;
   name: string | null;
   max_members: number;
+  created_by?: string | null;
   created_at: string;
 }
 interface InviteRow {
@@ -126,6 +133,7 @@ const mapGroup = (r: GroupRow): Group => ({
   type: r.type,
   name: r.name,
   maxMembers: r.max_members,
+  createdBy: r.created_by ?? null,
   createdAt: r.created_at,
 });
 const mapInvite = (r: InviteRow): InviteCode => ({
@@ -198,7 +206,7 @@ export async function fetchMyGroups(): Promise<Group[]> {
   }
   const { data, error } = await getSupabase()
     .from('groups')
-    .select('id, type, name, max_members, created_at')
+    .select('id, type, name, max_members, created_by, created_at')
     .order('created_at', { ascending: true });
   if (error) throw toGroupError(error);
   return ((data ?? []) as GroupRow[]).map(mapGroup);
@@ -264,6 +272,7 @@ export async function createGroupWithInvite(type: GroupType, name?: string): Pro
       type,
       name: name?.trim() || null,
       maxMembers: MAX_MEMBERS[type],
+      createdBy: uid,
       createdAt: new Date().toISOString(),
     };
     const invite: InviteCode = {
@@ -287,8 +296,16 @@ export async function createGroupWithInvite(type: GroupType, name?: string): Pro
     | { group_id: string; type: GroupType; name: string | null; max_members: number; group_created_at: string; code: string; expires_at: string }
     | undefined;
   if (!row) throw new GroupError('unknown');
+  const uid = await getCurrentUserId();
   return {
-    group: { id: row.group_id, type: row.type, name: row.name, maxMembers: row.max_members, createdAt: row.group_created_at },
+    group: {
+      id: row.group_id,
+      type: row.type,
+      name: row.name,
+      maxMembers: row.max_members,
+      createdBy: uid,
+      createdAt: row.group_created_at,
+    },
     invite: { code: row.code, groupId: row.group_id, type: row.type, expiresAt: row.expires_at, used: false },
   };
 }
@@ -346,6 +363,7 @@ export async function redeemInviteCode(rawCode: string): Promise<Group> {
       type: demoType,
       name: demoType === 'circle' ? 'Demo Circle' : null,
       maxMembers: MAX_MEMBERS[demoType],
+      createdBy: uid,
       createdAt: new Date().toISOString(),
     };
     state.groups.push(group);
@@ -388,7 +406,29 @@ export async function leaveGroup(groupId: string): Promise<void> {
   if (error) throw toGroupError(error);
 }
 
-/** Live roster updates (someone joined / left). Callback receives the fresh member list. */
+/** Circle creator only: remove another member from a Friend Circle. */
+export async function removeCircleMember(groupId: string, targetUserId: string): Promise<void> {
+  if (!isSupabaseConfigured()) {
+    const uid = await getCurrentUserId();
+    const state = await loadDemo();
+    const group = state.groups.find((g) => g.id === groupId && g.type === 'circle');
+    if (!group) throw new GroupError('not_a_member');
+    if (group.createdBy && group.createdBy !== uid) throw new GroupError('not_group_creator');
+    if (targetUserId === uid) throw new GroupError('cannot_remove_self');
+    state.members = state.members.filter((m) => !(m.groupId === groupId && m.userId === targetUserId));
+    state.statuses = state.statuses.filter((s) => !(s.groupId === groupId && s.userId === targetUserId));
+    await saveDemo(state);
+    demoChanged.emit({ groupId });
+    return;
+  }
+  const { error } = await getSupabase().rpc('remove_circle_member', {
+    p_group_id: groupId,
+    p_target_user_id: targetUserId,
+  });
+  if (error) throw toGroupError(error);
+}
+
+/** Live roster updates (someone joined / left / was removed). Callback receives the fresh member list. */
 export function subscribeToGroupMembers(groupId: string, onChange: (members: GroupMember[]) => void): () => void {
   const refresh = () => {
     fetchGroupMembers(groupId).then(onChange).catch((e) => console.warn('[groupService] members refresh', e));
@@ -399,6 +439,14 @@ export function subscribeToGroupMembers(groupId: string, onChange: (members: Gro
     });
   }
   return subscribeToTable('group_members', `group_id=eq.${groupId}`, refresh);
+}
+
+/** Live profile updates (partner or friend changed their mascot animal, color, or display name). */
+export function subscribeToProfileChanges(onChange: () => void): () => void {
+  if (!isSupabaseConfigured()) {
+    return () => {};
+  }
+  return subscribeToTable('profiles', undefined, onChange);
 }
 
 // -----------------------------------------------------------------------------

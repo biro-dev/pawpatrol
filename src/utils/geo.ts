@@ -13,6 +13,7 @@ const PROXIMITY_EXIT_METERS = 1_200;
 const DEFAULT_PROXIMITY_COOLDOWN_MS = 10 * 60 * 1_000;
 
 const WALKING_SPEED_MPS = 1.4; // ~5 km/h
+const RUNNING_SPEED_MPS = 3.3; // ~12 km/h
 const DRIVING_SPEED_MPS = 11.1; // ~40 km/h
 const METERS_PER_YARD = 0.9144;
 const METERS_PER_MILE = 1_609.344;
@@ -76,7 +77,12 @@ export function estimateRoughEta(meters: number, state: MovementState): string {
     return `~${minutes} min drive`;
   }
 
-  // For both walking and stationary, show a walking estimate.
+  if (state === 'running') {
+    const minutes = Math.max(1, Math.round(safeMeters / (RUNNING_SPEED_MPS * 60)));
+    return `~${minutes} min run`;
+  }
+
+  // For walking / stationary / phone states, show a walking estimate.
   const minutes = Math.max(1, Math.round(safeMeters / (WALKING_SPEED_MPS * 60)));
   if (minutes >= 120) {
     const hours = Math.round(minutes / 60);

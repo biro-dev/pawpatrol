@@ -12,7 +12,14 @@ export type AnimalId =
 
 export type GroupType = 'partner' | 'circle';
 
-export type MovementState = 'stationary' | 'walking' | 'driving';
+export type MovementState =
+  | 'stationary'
+  | 'walking'
+  | 'running'
+  | 'driving'
+  | 'sleeping'
+  | 'using_phone'
+  | 'gaming';
 
 export type BuzzPattern = 'short' | 'double' | 'heartbeat' | 'sos';
 
@@ -42,6 +49,7 @@ export interface Group {
   type: GroupType;
   name: string | null;
   maxMembers: number;
+  createdBy?: string | null;
   createdAt: string;
 }
 
@@ -119,7 +127,10 @@ export type AvatarReaction =
   | 'idle'
   | 'sleepy'
   | 'walking'
+  | 'running'
   | 'driving'
+  | 'gaming'
+  | 'using_phone'
   | 'low_battery'
   | 'charging'
   | 'buzzed'
@@ -146,6 +157,8 @@ export interface FloatingBubbleState {
   reaction: AvatarReaction;
   speechText: string | null;
   speechDurationMs?: number;
+  /** Partner-only persistent cloud thought bubble displaying partner's active status. */
+  thoughtText?: string | null;
 }
 
 export interface ConnectionStatus {
