@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,13 +21,13 @@ import {
   DistanceUnit,
   GroupType,
   LocationSnapshot,
-  MovementState,
   SpeechBubbleMessage,
   UserProfile,
   UserStatus,
 } from '../types/models';
 import { getAnimalMeta } from '../constants/animals';
 import { QuickStatusPreset } from '../constants/presets';
+import { isStatusActive } from '../services/groupService';
 import { getActivityMeta } from '../utils/movement';
 import {
   cozyColors,
@@ -62,6 +65,9 @@ export interface CircleSummaryItem {
 
 export interface DashboardScreenProps {
   initialTab?: 'partner' | 'friends';
+  onTabChange?: (tab: 'partner' | 'friends') => void;
+  groupsLoaded?: boolean;
+  hasPartnerGroup?: boolean;
   profile: UserProfile;
   connection: ConnectionStatus;
   partner?: DashboardPerson | null;
@@ -89,7 +95,7 @@ export interface DashboardScreenProps {
     groupType: GroupType,
     message: string,
     emoji: string,
-  ) => void;
+  ) => void | Promise<void>;
   onClearStatus?: (groupType: GroupType) => void;
   onOpenDirections?: (lat: number, lng: number, label: string) => void;
   onOpenMapForPerson?: (userId: string) => void;
@@ -130,6 +136,9 @@ function openGoogleMapsDefault(lat: number, lng: number) {
 
 const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
   initialTab = 'partner',
+  onTabChange,
+  groupsLoaded = true,
+  hasPartnerGroup = false,
   profile,
   connection,
   partner = null,
@@ -160,6 +169,11 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  const selectTab = (next: 'partner' | 'friends') => {
+    setActiveTab(next);
+    onTabChange?.(next);
+  };
 
   useEffect(() => {
     setSelectedFriendId(null);
@@ -240,12 +254,15 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
                 ? 'walking'
                 : 'idle');
 
+    const activePersonStatus =
+      person.status && isStatusActive(person.status) ? person.status : null;
+
     const statusBubble: SpeechBubbleMessage | null =
       person.speechBubble ??
-      (person.status?.message
+      (activePersonStatus?.message
         ? {
-            text: person.status.message,
-            emoji: person.status.emoji ?? undefined,
+            text: activePersonStatus.message,
+            emoji: activePersonStatus.emoji ?? undefined,
             reason: 'status',
             expiresAtMs: Date.now() + 60_000,
           }
@@ -320,6 +337,11 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
               <Text style={styles.personName} numberOfLines={1}>
                 {person.displayName}
               </Text>
+              {isSelectedFriend && (
+                <View style={styles.targetPill}>
+                  <Text style={styles.targetPillText}>🎯 Buzz target</Text>
+                </View>
+              )}
               {loc?.updatedAt && (
                 <Text style={styles.updatedText}>
                   {formatRelativeTime(loc.updatedAt)}
@@ -327,7 +349,7 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
               )}
             </View>
 
-            <Text style={styles.metaLine} numberOfLines={1}>
+            <Text style={styles.metaLine} numberOfLines={2}>
               {metaParts.join('  ·  ')}
             </Text>
 
@@ -366,12 +388,20 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
     );
   };
 
+  const hasActiveSpace =
+    activeTab === 'partner' ? Boolean(partner || hasPartnerGroup) : circles.length > 0;
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.flex}
       >
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
         {/* Minimal Top Header */}
         <View style={styles.topBar}>
           <Text style={styles.greeting} numberOfLines={1}>
@@ -389,7 +419,7 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
         {/* Clean Segmented Switcher */}
         <View style={styles.segmentWrap}>
           <Pressable
-            onPress={() => setActiveTab('partner')}
+            onPress={() => selectTab('partner')}
             style={[
               styles.segmentBtn,
               activeTab === 'partner' && styles.segmentBtnActive,
@@ -406,7 +436,7 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
           </Pressable>
 
           <Pressable
-            onPress={() => setActiveTab('friends')}
+            onPress={() => selectTab('friends')}
             style={[
               styles.segmentBtn,
               activeTab === 'friends' && styles.segmentBtnActive,
@@ -426,16 +456,41 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
         </View>
 
         {/* Hero Person / Friends List */}
-        {activeTab === 'partner' ? (
+        {!groupsLoaded ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="small" color={cozyColors.partner} />
+            <Text style={styles.emptySub}>Syncing your spaces…</Text>
+          </View>
+        ) : activeTab === 'partner' ? (
           partner ? (
             renderPersonCard(partner, 'partner', true)
+          ) : hasPartnerGroup ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyEmoji}>💌🐰</Text>
+              <Text style={styles.emptyTitle}>Waiting for partner to join</Text>
+              <Text style={styles.emptySub}>
+                Your private 1-to-1 space is ready! Share your 6-character code
+                so your partner appears here.
+              </Text>
+              {onOpenPairing && (
+                <Pressable
+                  onPress={() => onOpenPairing('partner')}
+                  style={[
+                    styles.emptyCta,
+                    { backgroundColor: cozyColors.partner },
+                  ]}
+                >
+                  <Text style={styles.emptyCtaText}>Share Invite Code</Text>
+                </Pressable>
+              )}
+            </View>
           ) : (
             <View style={styles.emptyCard}>
               <Text style={styles.emptyEmoji}>🐰💕🐱</Text>
               <Text style={styles.emptyTitle}>Pair with your partner</Text>
               <Text style={styles.emptySub}>
-                Share a 6-digit code to see each other on the map and float on
-                each other's screen.
+                Share a 6-character code to see each other on the map and float
+                on each other&apos;s screen.
               </Text>
               {onOpenPairing && (
                 <Pressable
@@ -611,6 +666,8 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
           activeMessage={activeMyStatus?.message ?? null}
           activeEmoji={activeMyStatus?.emoji ?? null}
           groupType={groupType}
+          contextKey={`${groupType}:${selectedCircleId ?? ''}`}
+          disabled={!hasActiveSpace}
           onSelectPreset={(preset) => onSelectStatusPreset(groupType, preset)}
           onSendCustomStatus={(msg, emoji) =>
             onSendCustomStatus(groupType, msg, emoji)
@@ -657,7 +714,8 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
             )}
           </View>
         )}
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };
@@ -668,6 +726,9 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: cozyColors.canvas,
+  },
+  flex: {
+    flex: 1,
   },
   scrollContent: {
     paddingHorizontal: cozySpacing.lg,
@@ -768,6 +829,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: cozyColors.textMuted,
+  },
+  targetPill: {
+    backgroundColor: cozyColors.friendsSoft,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: cozyRadii.pill,
+  },
+  targetPillText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: cozyColors.friendsDeep,
   },
   metaLine: {
     fontSize: 13,

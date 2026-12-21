@@ -35,7 +35,7 @@ class FloatingAvatarModule(
         private const val TAG = "PawPingOverlayModule"
     }
 
-    private val sink: (String, String, String) -> Unit = { eventType, bubbleType, bubbleId ->
+    private val sink: (String, String, String) -> Boolean = { eventType, bubbleType, bubbleId ->
         emitOverlayEvent(eventType, bubbleType, bubbleId)
     }
 
@@ -49,6 +49,7 @@ class FloatingAvatarModule(
     override fun invalidate() {
         if (FloatingAvatarService.eventSink === sink) {
             FloatingAvatarService.eventSink = null
+            FloatingAvatarService.jsForegroundActive = false
         }
         super.invalidate()
     }
@@ -224,6 +225,11 @@ class FloatingAvatarModule(
 
     @ReactMethod
     fun triggerBackgroundVibration(patternMs: ReadableArray, promise: Promise) {
+        triggerBackgroundVibrationWithUrgency(patternMs, false, promise)
+    }
+
+    @ReactMethod
+    fun triggerBackgroundVibrationWithUrgency(patternMs: ReadableArray, urgent: Boolean, promise: Promise) {
         try {
             val pattern = LongArray(patternMs.size()) { index ->
                 if (patternMs.isNull(index)) {
@@ -232,7 +238,7 @@ class FloatingAvatarModule(
                     patternMs.getDouble(index).toLong().coerceIn(0L, 5000L)
                 }
             }
-            FloatingAvatarService.vibratePattern(reactApplicationContext, pattern)
+            FloatingAvatarService.vibratePattern(reactApplicationContext, pattern, urgent = urgent)
             promise.resolve(null)
         } catch (e: Exception) {
             Log.w(TAG, "Background vibration failed", e)
@@ -243,13 +249,13 @@ class FloatingAvatarModule(
     @ReactMethod
     fun stopAllBubbles(promise: Promise) {
         val context = reactApplicationContext
-        FloatingAvatarService.persistAllHidden(context)
         val stopIntent = Intent(context, FloatingAvatarService::class.java).apply {
             action = FloatingAvatarService.ACTION_STOP
         }
 
         UiThreadUtil.runOnUiThread {
             try {
+                FloatingAvatarService.persistAllHidden(context)
                 val running = FloatingAvatarService.instance
                 if (running != null) {
                     running.dispatch(stopIntent)
@@ -272,6 +278,34 @@ class FloatingAvatarModule(
         } catch (e: Exception) {
             Log.w(TAG, "Failed persisting buzz context", e)
             promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun setJsActive(active: Boolean) {
+        FloatingAvatarService.jsForegroundActive = active
+    }
+
+    @ReactMethod
+    fun consumeRefreshedTokens(promise: Promise) {
+        try {
+            promise.resolve(FloatingAvatarService.consumeRefreshedTokens(reactApplicationContext))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed consuming native refreshed tokens", e)
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun claimBuzzIfUnseen(buzzId: String?, promise: Promise) {
+        try {
+            if (buzzId.isNullOrBlank()) {
+                promise.resolve(true)
+            } else {
+                promise.resolve(FloatingAvatarService.claimBuzzIfUnseen(buzzId))
+            }
+        } catch (e: Exception) {
+            promise.resolve(true)
         }
     }
 
@@ -339,10 +373,10 @@ class FloatingAvatarModule(
         }
     }
 
-    private fun emitOverlayEvent(eventType: String, bubbleType: String, bubbleId: String) {
+    private fun emitOverlayEvent(eventType: String, bubbleType: String, bubbleId: String): Boolean {
         val context = reactApplicationContext
-        if (!context.hasActiveReactInstance()) return
-        try {
+        if (!context.hasActiveReactInstance()) return false
+        return try {
             val payload = Arguments.createMap().apply {
                 putString("event", eventType)
                 putString("bubbleType", bubbleType)
@@ -354,8 +388,10 @@ class FloatingAvatarModule(
             context
                 .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit(EVENT_OVERLAY, payload)
+            true
         } catch (e: Exception) {
             Log.w(TAG, "Failed emitting overlay event '$eventType' for '$bubbleId'", e)
+            false
         }
     }
 }

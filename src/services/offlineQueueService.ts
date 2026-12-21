@@ -19,11 +19,12 @@ import type {
 // -----------------------------------------------------------------------------
 // Types
 // -----------------------------------------------------------------------------
-export type MutationKind = 'location' | 'status' | 'buzz' | 'place_event';
+export type MutationKind = 'location' | 'status' | 'status_clear' | 'buzz' | 'place_event';
 
 interface MutationPayloads {
   location: LocationSnapshot;
   status: UserStatus;
+  status_clear: { groupId: string; userId: string };
   buzz: BuzzEvent;
   place_event: PlaceEvent;
 }
@@ -49,8 +50,10 @@ const BUZZ_MAX_AGE_MS = 10 * 60 * 1000;
 // -----------------------------------------------------------------------------
 let queue: QueuedMutation[] = [];
 let loaded = false;
+let loadPromise: Promise<void> | null = null;
 let flushing = false;
 let started = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeNetInfo: (() => void) | null = null;
 let status: ConnectionStatus = { isConnected: true, networkType: 'unknown', queuedCount: 0 };
 
@@ -69,13 +72,30 @@ export function toConnectionStatus(state: Pick<NetInfoState, 'type' | 'isConnect
   return { isConnected: connected, networkType, queuedCount };
 }
 
+function isAuthExpiredError(error: { code?: string; message?: string; status?: number } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.status === 401) return true;
+  const code = error.code ?? '';
+  if (code === 'PGRST301' || code === 'PGRST302' || code === 'PGRST303') return true;
+  const msg = (error.message ?? '').toLowerCase();
+  return msg.includes('jwt expired') || msg.includes('invalid jwt');
+}
+
 /** Whether a Supabase/PostgREST error is permanent (retrying will never help). */
 export function isPermanentError(error: { code?: string; message?: string; status?: number } | null | undefined): boolean {
   if (!error) return false;
+  if (isAuthExpiredError(error)) return false;
   const code = error.code ?? '';
-  // 23xxx integrity violations, 42501 RLS denied, 22xxx data errors, PGRST (client errors)
+  // 23xxx integrity violations, 42501 RLS denied, 22xxx data errors, PGRST client errors (excluding JWT expiry)
   if (/^(23|22|42)/.test(code) || code.startsWith('PGRST')) return true;
-  if (typeof error.status === 'number' && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+  if (
+    typeof error.status === 'number' &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 401 &&
+    error.status !== 408 &&
+    error.status !== 429
+  ) {
     return true;
   }
   return false;
@@ -86,9 +106,18 @@ export function isPermanentError(error: { code?: string; message?: string; statu
 // -----------------------------------------------------------------------------
 async function loadQueue(): Promise<void> {
   if (loaded) return;
-  queue = await readJSON<QueuedMutation[]>(QUEUE_KEY, []);
-  loaded = true;
-  status = { ...status, queuedCount: queue.length };
+  if (!loadPromise) {
+    loadPromise = readJSON<QueuedMutation[]>(QUEUE_KEY, [])
+      .then((items) => {
+        queue = items;
+        loaded = true;
+        status = { ...status, queuedCount: queue.length };
+      })
+      .finally(() => {
+        loadPromise = null;
+      });
+  }
+  await loadPromise;
 }
 
 async function persistQueue(): Promise<void> {
@@ -100,7 +129,7 @@ async function persistQueue(): Promise<void> {
 // -----------------------------------------------------------------------------
 // Executors (real Supabase)
 // -----------------------------------------------------------------------------
-async function execute(m: QueuedMutation): Promise<{ error: { code?: string; message?: string; status?: number } | null }> {
+async function executeOnce(m: QueuedMutation): Promise<{ error: { code?: string; message?: string; status?: number } | null }> {
   const sb = getSupabase();
   switch (m.kind) {
     case 'location': {
@@ -138,6 +167,15 @@ async function execute(m: QueuedMutation): Promise<{ error: { code?: string; mes
       );
       return { error };
     }
+    case 'status_clear': {
+      const p = m.payload as { groupId: string; userId: string };
+      const { error } = await sb
+        .from('statuses')
+        .delete()
+        .eq('group_id', p.groupId)
+        .eq('user_id', p.userId);
+      return { error };
+    }
     case 'buzz': {
       const p = m.payload as BuzzEvent;
       if (Date.now() - m.createdAt > BUZZ_MAX_AGE_MS) return { error: null }; // stale: drop silently
@@ -152,8 +190,7 @@ async function execute(m: QueuedMutation): Promise<{ error: { code?: string; mes
       });
       if (error && error.code === '23505') return { error: null }; // already delivered
       if (!error) {
-        // Fire-and-forget: push dispatch (deduped server-side via buzzes.push_sent_at,
-        // so it is safe even when a DB webhook is configured too).
+        // Fire-and-forget: push dispatch (deduped server-side via buzzes.push_sent_at).
         sb.functions.invoke('send-buzz-push', { body: { buzzId: p.id } }).catch(() => undefined);
       }
       return { error };
@@ -174,21 +211,54 @@ async function execute(m: QueuedMutation): Promise<{ error: { code?: string; mes
   }
 }
 
+async function execute(m: QueuedMutation): Promise<{ error: { code?: string; message?: string; status?: number } | null }> {
+  const first = await executeOnce(m);
+  if (first.error && isAuthExpiredError(first.error)) {
+    try {
+      const { error: refreshErr } = await getSupabase().auth.refreshSession();
+      if (!refreshErr) {
+        return await executeOnce(m);
+      }
+    } catch {
+      // fall through and keep queued for retry
+    }
+  }
+  return first;
+}
+
 // -----------------------------------------------------------------------------
 // Queue operations
 // -----------------------------------------------------------------------------
 function enqueue<K extends MutationKind>(kind: K, payload: MutationPayloads[K]): void {
-  // Location + status are "latest wins" per group/user — collapse older entries.
-  if (kind === 'location' || kind === 'status') {
-    const p = payload as LocationSnapshot | UserStatus;
+  // Location + status/status_clear are "latest wins" per group/user — collapse older entries.
+  if (kind === 'location') {
+    const p = payload as LocationSnapshot;
     queue = queue.filter((q) => {
-      if (q.kind !== kind) return true;
-      const qp = q.payload as LocationSnapshot | UserStatus;
+      if (q.kind !== 'location') return true;
+      const qp = q.payload as LocationSnapshot;
+      return !(qp.groupId === p.groupId && qp.userId === p.userId);
+    });
+  } else if (kind === 'status' || kind === 'status_clear') {
+    const p = payload as { groupId: string; userId: string };
+    queue = queue.filter((q) => {
+      if (q.kind !== 'status' && q.kind !== 'status_clear') return true;
+      const qp = q.payload as { groupId: string; userId: string };
       return !(qp.groupId === p.groupId && qp.userId === p.userId);
     });
   }
   queue.push({ id: generateId(), kind, payload, createdAt: Date.now(), attempts: 0 });
   if (queue.length > MAX_QUEUE) queue = queue.slice(queue.length - MAX_QUEUE);
+}
+
+function scheduleRetry(attempts: number): void {
+  if (retryTimer) return;
+  const delayMs = Math.min(30_000, 2000 * Math.pow(2, Math.max(0, attempts - 1)));
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (status.isConnected && queue.length > 0) {
+      void flushQueue();
+    }
+  }, delayMs);
 }
 
 /**
@@ -244,11 +314,13 @@ export async function flushQueue(): Promise<{ sent: number; remaining: number }>
         } else {
           item.attempts += 1;
           if (item.attempts >= MAX_ATTEMPTS) queue.shift();
+          else scheduleRetry(item.attempts);
           break;
         }
       } catch {
         item.attempts += 1;
         if (item.attempts >= MAX_ATTEMPTS) queue.shift();
+        else scheduleRetry(item.attempts);
         break;
       }
     }
@@ -313,6 +385,10 @@ export async function initOfflineQueue(): Promise<() => void> {
 }
 
 export function stopOfflineQueue(): void {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
   unsubscribeNetInfo?.();
   unsubscribeNetInfo = null;
   started = false;

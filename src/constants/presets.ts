@@ -33,6 +33,12 @@ export const QUICK_STATUS_PRESETS: QuickStatusPreset[] = [
     tint: '#FFF3DF',
   },
   {
+    key: 'gaming',
+    label: 'Gaming',
+    emoji: '🎮',
+    tint: '#EFE8FF',
+  },
+  {
     key: 'call_me_when_free',
     label: 'Call me when free',
     emoji: '📞',
@@ -43,6 +49,7 @@ export const QUICK_STATUS_PRESETS: QuickStatusPreset[] = [
 export const CUSTOM_STATUS_EMOJIS: string[] = [
   '💖',
   '🐾',
+  '🎮',
   '☕',
   '🍜',
   '🧸',

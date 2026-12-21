@@ -289,7 +289,15 @@ export function startPlaceAlerts(groupIds: string[], myUserId: string): () => vo
     fetchGroupMembers(gid)
       .then((ms) => ms.forEach((m) => names.set(m.userId, m.profile?.displayName ?? 'Someone')))
       .catch(() => undefined);
-    unsubs.push(subscribeToPlaces(gid, (list) => list.forEach((p) => places.set(p.id, p))));
+    unsubs.push(
+      subscribeToPlaces(gid, (list) => {
+        // Remove deleted places for this group before inserting fresh ones
+        for (const [id, p] of Array.from(places.entries())) {
+          if (p.groupId === gid) places.delete(id);
+        }
+        list.forEach((p) => places.set(p.id, p));
+      }),
+    );
     unsubs.push(
       subscribeToPlaceEvents(gid, (event) => {
         if (event.userId === myUserId) return;

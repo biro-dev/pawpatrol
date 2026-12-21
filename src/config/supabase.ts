@@ -1,6 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { AppState, Platform } from 'react-native';
 
 const SUPABASE_URL = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim();
 const SUPABASE_ANON_KEY = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
@@ -45,16 +44,7 @@ export function getSupabase(): SupabaseClient {
   return supabase;
 }
 
-// Keep tokens fresh only while the app is in the foreground (recommended for RN).
-if (supabase && Platform.OS !== 'web') {
-  AppState.addEventListener('change', (state) => {
-    if (state === 'active') {
-      supabase.auth.startAutoRefresh();
-    } else {
-      supabase.auth.stopAutoRefresh();
-    }
-  });
-}
+// Auto-refresh is coordinated explicitly in App.tsx after hydrating any native-rotated tokens.
 
 // -----------------------------------------------------------------------------
 // Small shared helpers used by every service (kept here so services stay decoupled)
@@ -154,6 +144,7 @@ export function subscribeToTable<Row = Record<string, any>>(
   filter: string | undefined,
   handler: (change: TableChange<Row>) => void,
   event: 'INSERT' | 'UPDATE' | 'DELETE' | '*' = '*',
+  onStatus?: (status: string) => void,
 ): () => void {
   const sb = supabase;
   if (!sb) return () => undefined;
@@ -167,7 +158,9 @@ export function subscribeToTable<Row = Record<string, any>>(
         handler({ eventType: payload.eventType, new: payload.new as Row, old: payload.old as Partial<Row> });
       }) as never,
     )
-    .subscribe();
+    .subscribe((status) => {
+      onStatus?.(status);
+    });
   return () => {
     void sb.removeChannel(channel);
   };

@@ -13,6 +13,23 @@ import {
 import type { BuzzEvent, BuzzPattern, GroupType } from '../types/models';
 import { getCurrentUserId, savePushToken } from './authService';
 import { submitMutation } from './offlineQueueService';
+import { FloatingAvatarBridge } from '../native/FloatingAvatarBridge';
+
+// Shared in-memory dedupe set across Realtime, Push, and Background Task
+const handledBuzzIds = new Set<string>();
+
+/** Atomically claims a buzz ID across JS + native Android so no path ever double-vibrates. */
+export async function claimBuzzOnce(buzzId: string): Promise<boolean> {
+  const clean = buzzId?.trim();
+  if (!clean) return true;
+  if (handledBuzzIds.has(clean)) return false;
+  handledBuzzIds.add(clean);
+  if (handledBuzzIds.size > 150) {
+    const first = handledBuzzIds.values().next().value;
+    if (first) handledBuzzIds.delete(first);
+  }
+  return FloatingAvatarBridge.claimBuzzIfUnseen(clean);
+}
 
 // -----------------------------------------------------------------------------
 // Buzz patterns (keep in sync with supabase/functions/send-buzz-push/index.ts)
@@ -204,8 +221,8 @@ export async function registerForPushNotifications(): Promise<string | null> {
       Constants?.easConfig?.projectId ??
       process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
     const tokenResponse = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
-    await savePushToken(tokenResponse.data);
-    return tokenResponse.data;
+    const saved = await savePushToken(tokenResponse.data);
+    return saved ? tokenResponse.data : null;
   } catch (err) {
     console.warn('[notificationService] push token unavailable:', err);
     return null;
@@ -254,8 +271,12 @@ TaskManager.defineTask<unknown>(BACKGROUND_NOTIFICATION_TASK, async ({ data, err
   }
   const payload = parseBuzzPayload(payloadData);
   if (!payload) return;
-  vibratePattern(payload.vibrationMs);
-  await backgroundBuzzHandler?.(payload);
+  if (backgroundBuzzHandler) {
+    await backgroundBuzzHandler(payload);
+  } else {
+    if (payload.buzzId && !(await claimBuzzOnce(payload.buzzId))) return;
+    vibratePattern(payload.vibrationMs);
+  }
 });
 
 /** Register the headless task so buzz pushes vibrate + update the floating bubble with the app closed. */
@@ -278,8 +299,18 @@ export function addBuzzNotificationListeners(onBuzz: (payload: BuzzPushPayload, 
   const received = Notifications.addNotificationReceivedListener((n) => {
     const payload = parseBuzzPayload(n.request.content.data);
     if (!payload) return;
-    vibratePattern(payload.vibrationMs);
-    onBuzz(payload, 'received');
+    void claimBuzzOnce(payload.buzzId).then((unseen) => {
+      if (!unseen) return;
+      if (Platform.OS === 'android' && FloatingAvatarBridge.isNativeOverlayAvailable()) {
+        void FloatingAvatarBridge.triggerBackgroundVibration(
+          payload.vibrationMs,
+          payload.pattern === 'sos',
+        );
+      } else {
+        vibratePattern(payload.vibrationMs);
+      }
+      onBuzz(payload, 'received');
+    });
   });
   const response = Notifications.addNotificationResponseReceivedListener((r) => {
     const payload = parseBuzzPayload(r.notification.request.content.data);
@@ -352,7 +383,9 @@ export async function sendBuzz(params: SendBuzzParams): Promise<SendBuzzResult> 
     message: params.message ? params.message.trim().slice(0, 80) : null,
     createdAt: new Date().toISOString(),
   };
-  lastBuzzAt.set(cooldownKey(params.groupId), Date.now());
+  if (BUZZ_PATTERNS[params.pattern].cooldownMs > 0) {
+    lastBuzzAt.set(cooldownKey(params.groupId), Date.now());
+  }
   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
   const delivery = await submitMutation('buzz', event);
   return { event, delivery };
@@ -389,13 +422,14 @@ export function subscribeToIncomingBuzzes(
   options: { vibrate?: boolean } = {},
 ): () => void {
   const vibrate = options.vibrate ?? true;
-  const seen = new Set<string>();
   const deliver = (event: BuzzEvent) => {
-    if (event.fromUserId === myUserId || !event.toUserIds.includes(myUserId) || seen.has(event.id)) return;
+    if (event.fromUserId === myUserId || !event.toUserIds.includes(myUserId)) return;
     if (!groupIds.includes(event.groupId)) return;
-    seen.add(event.id);
-    if (vibrate) void playBuzzFeedback(event.pattern);
-    onBuzz(event);
+    void claimBuzzOnce(event.id).then((unseen) => {
+      if (!unseen) return;
+      if (vibrate) void playBuzzFeedback(event.pattern);
+      onBuzz(event);
+    });
   };
 
   if (!isSupabaseConfigured()) {

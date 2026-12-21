@@ -499,11 +499,15 @@ export function subscribeToGroupMembers(groupId: string, onChange: (members: Gro
 }
 
 /** Live profile updates (partner or friend changed their mascot animal, color, or display name). */
-export function subscribeToProfileChanges(onChange: () => void): () => void {
+export function subscribeToProfileChanges(
+  onChange: (changedUserId?: string) => void,
+): () => void {
   if (!isSupabaseConfigured()) {
     return () => {};
   }
-  return subscribeToTable('profiles', undefined, onChange);
+  return subscribeToTable<{ id?: string }>('profiles', undefined, (change) => {
+    onChange(change.new?.id ?? change.old?.id);
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -562,7 +566,7 @@ export async function setStatus(groupIds: string[], input: StatusInput): Promise
 
 export async function clearStatus(groupIds: string[]): Promise<void> {
   const uid = await getCurrentUserId();
-  if (!uid) return;
+  if (!uid || groupIds.length === 0) return;
   if (!isSupabaseConfigured()) {
     const state = await loadDemo();
     state.statuses = state.statuses.filter((s) => !(s.userId === uid && groupIds.includes(s.groupId)));
@@ -570,8 +574,9 @@ export async function clearStatus(groupIds: string[]): Promise<void> {
     groupIds.forEach((groupId) => demoChanged.emit({ groupId }));
     return;
   }
-  const { error } = await getSupabase().from('statuses').delete().eq('user_id', uid).in('group_id', groupIds);
-  if (error) throw new Error(error.message);
+  await Promise.all(
+    groupIds.map((groupId) => submitMutation('status_clear', { groupId, userId: uid })),
+  );
 }
 
 /** Live status updates for a group. Callback gets all currently-active statuses. */

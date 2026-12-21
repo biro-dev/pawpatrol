@@ -255,9 +255,38 @@ function injectFloatingAvatarPackage(contents, language = 'kt') {
   );
 }
 
+function ensureLauncherQueries(androidManifest) {
+  if (!Array.isArray(androidManifest.manifest.queries)) {
+    androidManifest.manifest.queries = [];
+  }
+  let queriesBlock = androidManifest.manifest.queries[0];
+  if (!queriesBlock) {
+    queriesBlock = { intent: [] };
+    androidManifest.manifest.queries.push(queriesBlock);
+  }
+  if (!Array.isArray(queriesBlock.intent)) {
+    queriesBlock.intent = [];
+  }
+  const hasLauncherQuery = queriesBlock.intent.some((intent) => {
+    const actions = Array.isArray(intent.action) ? intent.action : [];
+    const cats = Array.isArray(intent.category) ? intent.category : [];
+    return (
+      actions.some((a) => a && a.$ && a.$['android:name'] === 'android.intent.action.MAIN') &&
+      cats.some((c) => c && c.$ && c.$['android:name'] === 'android.intent.category.LAUNCHER')
+    );
+  });
+  if (!hasLauncherQuery) {
+    queriesBlock.intent.push({
+      action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
+      category: [{ $: { 'android:name': 'android.intent.category.LAUNCHER' } }],
+    });
+  }
+}
+
 const withFloatingAvatarManifest = (config) =>
   withAndroidManifest(config, (modConfig) => {
     ensureManifestPermissions(modConfig.modResults);
+    ensureLauncherQueries(modConfig.modResults);
     ensureFloatingAvatarService(modConfig.modResults);
     ensureBootReceiver(modConfig.modResults);
     return modConfig;
@@ -342,6 +371,36 @@ const withFloatingAvatarSources = (config) =>
           fs.copyFileSync(
             path.join(drawableSrcDir, png),
             path.join(drawableTargetDir, png),
+          );
+        }
+      }
+
+      // Copy monochrome vector drawables (e.g. notification_icon.xml) into android/app/src/main/res/drawable/
+      const vectorSrcDir = path.join(
+        projectRoot,
+        'android-overlay',
+        'src',
+        'main',
+        'res',
+        'drawable',
+      );
+      if (fs.existsSync(vectorSrcDir)) {
+        const vectorTargetDir = path.join(
+          platformProjectRoot,
+          'app',
+          'src',
+          'main',
+          'res',
+          'drawable',
+        );
+        fs.mkdirSync(vectorTargetDir, { recursive: true });
+        const xmlFiles = fs
+          .readdirSync(vectorSrcDir)
+          .filter((file) => file.endsWith('.xml'));
+        for (const xml of xmlFiles) {
+          fs.copyFileSync(
+            path.join(vectorSrcDir, xml),
+            path.join(vectorTargetDir, xml),
           );
         }
       }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -26,8 +26,10 @@ export interface QuickStatusRowProps {
   activeMessage?: string | null;
   activeEmoji?: string | null;
   groupType?: GroupType;
+  contextKey?: string;
+  disabled?: boolean;
   onSelectPreset: (preset: QuickStatusPreset) => void;
-  onSendCustomStatus: (message: string, emoji: string) => void;
+  onSendCustomStatus: (message: string, emoji: string) => void | Promise<void>;
   onClearStatus?: () => void;
 }
 
@@ -37,6 +39,8 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
     activeMessage = null,
     activeEmoji = null,
     groupType = 'partner',
+    contextKey,
+    disabled = false,
     onSelectPreset,
     onSendCustomStatus,
     onClearStatus,
@@ -47,23 +51,44 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
       activeEmoji ?? CUSTOM_STATUS_EMOJIS[0],
     );
     const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+    const [isSending, setIsSending] = useState(false);
 
-    const canSend = customText.trim().length > 0;
-
-    const handleSubmitCustom = () => {
-      const trimmed = customText.trim().slice(0, MAX_CUSTOM_STATUS_LENGTH);
-      if (!trimmed) return;
-      onSendCustomStatus(trimmed, selectedEmoji);
+    useEffect(() => {
       setCustomText('');
       setEmojiPickerOpen(false);
+      setSelectedEmoji(activeEmoji ?? CUSTOM_STATUS_EMOJIS[0]);
+    }, [contextKey, activeEmoji]);
+
+    const canSend = !disabled && !isSending && customText.trim().length > 0;
+
+    const handleSubmitCustom = async () => {
+      if (disabled || isSending) return;
+      const trimmed = customText.trim().slice(0, MAX_CUSTOM_STATUS_LENGTH);
+      if (!trimmed) return;
+      setIsSending(true);
+      try {
+        await onSendCustomStatus(trimmed, selectedEmoji);
+        setCustomText('');
+        setEmojiPickerOpen(false);
+      } catch {
+        // Keep draft intact if sending failed so user can retry
+      } finally {
+        setIsSending(false);
+      }
     };
 
     return (
-      <View style={styles.wrapper}>
+      <View style={[styles.wrapper, disabled && { opacity: 0.6 }]}>
         <View style={styles.headerRow}>
           <Text style={styles.sectionLabel}>💬 Quick Status</Text>
-          {!!activeMessage && onClearStatus && (
-            <Pressable onPress={onClearStatus} style={styles.clearBtn}>
+          {!!activeMessage && onClearStatus && !disabled && (
+            <Pressable
+              onPress={onClearStatus}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Clear current status"
+              style={styles.clearBtn}
+            >
               <Text style={styles.clearBtnText}>Clear</Text>
             </Pressable>
           )}
@@ -91,7 +116,10 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
           ]}
         >
           <Pressable
+            disabled={disabled}
             onPress={() => setEmojiPickerOpen((prev) => !prev)}
+            hitSlop={6}
+            accessibilityRole="button"
             accessibilityLabel="Choose status emoji"
             style={({ pressed }) => [
               styles.emojiTrigger,
@@ -106,21 +134,27 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
           </Pressable>
 
           <TextInput
+            editable={!disabled && !isSending}
             value={customText}
             onChangeText={(val) =>
               setCustomText(val.slice(0, MAX_CUSTOM_STATUS_LENGTH))
             }
-            placeholder="Write whatever you want..."
+            placeholder={
+              disabled ? 'Pair first to share a status...' : 'Write whatever you want...'
+            }
             placeholderTextColor={cozyColors.textMuted}
             maxLength={MAX_CUSTOM_STATUS_LENGTH}
             returnKeyType="send"
-            onSubmitEditing={handleSubmitCustom}
+            onSubmitEditing={() => void handleSubmitCustom()}
             style={styles.composerInput}
           />
 
           <Pressable
             disabled={!canSend}
-            onPress={handleSubmitCustom}
+            onPress={() => void handleSubmitCustom()}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Send custom status"
             style={({ pressed }) => [
               styles.sendBtn,
               {
@@ -137,10 +171,16 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
                 !canSend && styles.sendBtnTextDisabled,
               ]}
             >
-              Send
+              {isSending ? '...' : 'Send'}
             </Text>
           </Pressable>
         </View>
+
+        {customText.length >= 60 && (
+          <Text style={styles.charCount}>
+            {customText.length}/{MAX_CUSTOM_STATUS_LENGTH}
+          </Text>
+        )}
 
         {emojiPickerOpen && (
           <ScrollView
@@ -172,7 +212,7 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
           </ScrollView>
         )}
 
-        {/* 5 One-Tap Preset Shortcuts */}
+        {/* One-Tap Preset Shortcuts */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -183,7 +223,10 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
             return (
               <Pressable
                 key={preset.key}
+                disabled={disabled}
                 onPress={() => onSelectPreset(preset)}
+                accessibilityRole="button"
+                accessibilityLabel={`Set status ${preset.label}`}
                 style={({ pressed }) => [
                   styles.chip,
                   {
@@ -297,6 +340,13 @@ const styles = StyleSheet.create({
   },
   sendBtnTextDisabled: {
     color: cozyColors.textMuted,
+  },
+  charCount: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: cozyColors.textMuted,
+    textAlign: 'right',
+    paddingHorizontal: 6,
   },
   emojiStrip: {
     gap: 6,

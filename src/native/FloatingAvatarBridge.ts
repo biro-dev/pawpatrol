@@ -28,6 +28,12 @@ export interface NativeBuzzContext {
   circles?: Array<{ groupId: string; userIds: string[] }>;
 }
 
+export interface NativeRefreshedTokens {
+  accessToken: string;
+  refreshToken: string;
+  refreshedAtMs?: number;
+}
+
 interface NativeFloatingAvatarModule extends NativeModule {
   hasOverlayPermission(): Promise<boolean>;
   requestOverlayPermission(): Promise<void>;
@@ -46,8 +52,15 @@ interface NativeFloatingAvatarModule extends NativeModule {
     durationMs: number,
   ): Promise<void>;
   triggerBackgroundVibration(patternMs: number[]): Promise<void>;
+  triggerBackgroundVibrationWithUrgency?(
+    patternMs: number[],
+    urgent: boolean,
+  ): Promise<void>;
   stopAllBubbles(): Promise<void>;
   syncBuzzContext?(contextJson: string): Promise<void>;
+  setJsActive?(active: boolean): void;
+  consumeRefreshedTokens?(): Promise<string | null>;
+  claimBuzzIfUnseen?(buzzId: string): Promise<boolean>;
   markBuzzSeen?(buzzId: string): void;
   getDeviceActivity?(): Promise<string>;
   hasUsageStatsPermission?(): Promise<boolean>;
@@ -261,6 +274,7 @@ export async function showSpeechBubble(
  */
 export async function triggerBackgroundVibration(
   patternMs: number[],
+  urgent = false,
 ): Promise<void> {
   if (!Array.isArray(patternMs) || patternMs.length === 0) {
     return;
@@ -272,6 +286,10 @@ export async function triggerBackgroundVibration(
   const nativeModule = getNativeModule();
   if (!nativeModule) {
     logUnavailable('triggerBackgroundVibration', `[${sanitized.join(', ')}]`);
+    return;
+  }
+  if (typeof nativeModule.triggerBackgroundVibrationWithUrgency === 'function') {
+    await nativeModule.triggerBackgroundVibrationWithUrgency(sanitized, urgent);
     return;
   }
   await nativeModule.triggerBackgroundVibration(sanitized);
@@ -302,6 +320,62 @@ export async function syncBuzzContext(ctx: NativeBuzzContext | null): Promise<vo
     return;
   }
   await nativeModule.syncBuzzContext(ctx ? JSON.stringify(ctx) : '');
+}
+
+export function setJsActive(active: boolean): void {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.setJsActive !== 'function') {
+    return;
+  }
+  try {
+    nativeModule.setJsActive(active);
+  } catch {
+    // non-fatal
+  }
+}
+
+/**
+ * If the native foreground service rotated Supabase refresh tokens while the app was closed,
+ * returns and clears the rotated pair so JS can hydrate `supabase.auth.setSession(...)` before auto-refreshing.
+ */
+export async function consumeRefreshedTokens(): Promise<NativeRefreshedTokens | null> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.consumeRefreshedTokens !== 'function') {
+    return null;
+  }
+  try {
+    const raw = await nativeModule.consumeRefreshedTokens();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeRefreshedTokens>;
+    if (parsed.accessToken && parsed.refreshToken) {
+      return {
+        accessToken: parsed.accessToken,
+        refreshToken: parsed.refreshToken,
+        refreshedAtMs: parsed.refreshedAtMs,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically checks and records a buzz ID in native memory so Realtime, Push, and Native Poller
+ * never double-vibrate for the same buzz. Returns true only on the first claim.
+ */
+export async function claimBuzzIfUnseen(buzzId: string): Promise<boolean> {
+  const clean = buzzId?.trim();
+  if (!clean) return true;
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.claimBuzzIfUnseen !== 'function') {
+    return true;
+  }
+  try {
+    return Boolean(await nativeModule.claimBuzzIfUnseen(clean));
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -435,6 +509,9 @@ export const FloatingAvatarBridge = {
   triggerBackgroundVibration,
   stopAllBubbles,
   syncBuzzContext,
+  setJsActive,
+  consumeRefreshedTokens,
+  claimBuzzIfUnseen,
   markBuzzSeen,
   getDeviceActivity,
   hasUsageStatsPermission,

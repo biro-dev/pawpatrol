@@ -18,7 +18,7 @@ import {
 } from '../types/models';
 import {
   ANIMAL_LIST,
-  ANIMALS,
+  getAnimalMeta,
   PASTEL_AVATAR_COLORS,
 } from '../constants/animals';
 import {
@@ -110,6 +110,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   );
   const [duplicateNote, setDuplicateNote] = useState<string | null>(null);
   const [savingAvatar, setSavingAvatar] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const openPartnerPicker = () => {
     setEditingTarget({ kind: 'partner' });
@@ -157,7 +158,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     const owner = usedByOthersMap.get(animalId);
     if (owner && usedByOthersMap.size < ANIMAL_LIST.length) {
       setDuplicateNote(
-        `Heads up: ${ANIMALS[animalId].name} is already used for ${owner}. Pick a different animal so every floating widget stays unique!`,
+        `Heads up: ${getAnimalMeta(animalId).name} is already used for ${owner}. Pick a different animal so every floating widget stays unique!`,
       );
       return;
     }
@@ -165,7 +166,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setDuplicateNote(null);
     setDraftAvatar({
       animal: animalId,
-      color: ANIMALS[animalId].defaultColor,
+      color: getAnimalMeta(animalId).defaultColor,
     });
   };
 
@@ -194,6 +195,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   const confirmUnpairPartner = () => {
+    if (actionBusy) return;
     Alert.alert(
       'Unpair Partner?',
       `This disconnects you from ${partnerName || 'your partner'} and hides the Partner floating bubble.`,
@@ -202,13 +204,24 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {
           text: 'Unpair',
           style: 'destructive',
-          onPress: () => void onUnpairPartner(),
+          onPress: () => {
+            setActionBusy(true);
+            void Promise.resolve(onUnpairPartner())
+              .catch((err) => {
+                Alert.alert(
+                  'Unpair Failed',
+                  err instanceof Error ? err.message : 'Please try again.',
+                );
+              })
+              .finally(() => setActionBusy(false));
+          },
         },
       ],
     );
   };
 
   const confirmLeaveCircle = (targetCircle?: CircleSettingsItem) => {
+    if (actionBusy) return;
     const label = targetCircle?.name || circleName || 'your Friend Circle';
     Alert.alert(
       `Leave ${label}?`,
@@ -219,11 +232,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           text: 'Leave Circle',
           style: 'destructive',
           onPress: () => {
-            if (targetCircle && onLeaveCircleById) {
-              void onLeaveCircleById(targetCircle.id);
-            } else {
-              void onLeaveCircle();
-            }
+            setActionBusy(true);
+            const task =
+              targetCircle && onLeaveCircleById
+                ? onLeaveCircleById(targetCircle.id)
+                : onLeaveCircle();
+            void Promise.resolve(task)
+              .catch((err) => {
+                Alert.alert(
+                  'Could Not Leave Circle',
+                  err instanceof Error ? err.message : 'Please try again.',
+                );
+              })
+              .finally(() => setActionBusy(false));
           },
         },
       ],
@@ -272,7 +293,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <View style={styles.toggleTextCol}>
               <Text style={styles.toggleTitle}>Floating Partner Avatar</Text>
               <Text style={styles.toggleSub}>
-                Blush pink ring • Hold opens Partner tab
+                Seated mascot • Tap to buzz, hold for Partner tab
               </Text>
             </View>
             <Switch
@@ -303,8 +324,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       {circle.name} Widget
                     </Text>
                     <Text style={styles.toggleSub}>
-                      {ANIMALS[circle.avatar.animal].name} • Hold opens this
-                      circle
+                      {circle.memberCount <= 1
+                        ? `${getAnimalMeta(circle.avatar.animal).name} • Appears once a friend joins`
+                        : `${getAnimalMeta(circle.avatar.animal).name} • Hold opens this circle`}
                     </Text>
                   </View>
                   <Switch
@@ -338,7 +360,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     Floating Friend Circle Avatar
                   </Text>
                   <Text style={styles.toggleSub}>
-                    Mint & sky ring • Hold opens Friends tab
+                    Seated mascot • Tap to buzz, hold for Friends tab
                   </Text>
                 </View>
                 <Switch
@@ -358,7 +380,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
           <Pressable
             onPress={onRequestBatteryOptimization}
-            disabled={!onRequestBatteryOptimization}
+            disabled={!onRequestBatteryOptimization || batteryOptimizationIgnored}
+            accessibilityRole="button"
+            accessibilityLabel="Allow unrestricted battery for floating pets"
             style={styles.toggleRow}
           >
             <View style={styles.toggleTextCol}>
@@ -427,7 +451,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
           <Pressable
             onPress={onRequestUsageStatsPermission}
-            disabled={!onRequestUsageStatsPermission}
+            disabled={!onRequestUsageStatsPermission || usageStatsGranted}
+            accessibilityRole="button"
+            accessibilityLabel="Allow Usage Access to detect gaming activity"
             style={styles.toggleRow}
           >
             <View style={styles.toggleTextCol}>
@@ -496,11 +522,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <View style={styles.toggleRow}>
             <View style={styles.toggleTextCol}>
               <Text style={styles.toggleTitle}>
-                Pause Sharing with Friends
+                {circles.length > 1
+                  ? 'Pause Sharing with All Circles'
+                  : 'Pause Sharing with Friends'}
               </Text>
               <Text style={styles.toggleSub}>
                 {profile.shareWithFriends
-                  ? 'Currently sharing with your circle ✨'
+                  ? circles.length > 1
+                    ? 'Currently sharing with all your circles ✨'
+                    : 'Currently sharing with your circle ✨'
                   : 'Paused — Friends cannot see live updates'}
               </Text>
             </View>
@@ -544,7 +574,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 💕 Partner
               </Text>
               <Text style={styles.avatarChangeName} numberOfLines={1}>
-                {ANIMALS[profile.partnerAvatar.animal].name}
+                {getAnimalMeta(profile.partnerAvatar.animal).name}
               </Text>
               <Text style={styles.avatarChangeTap}>Tap to change</Text>
             </Pressable>
@@ -573,7 +603,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     ✨ {circle.name}
                   </Text>
                   <Text style={styles.avatarChangeName} numberOfLines={1}>
-                    {ANIMALS[circle.avatar.animal].name}
+                    {getAnimalMeta(circle.avatar.animal).name}
                   </Text>
                   <Text style={styles.avatarChangeTap}>Tap to change</Text>
                 </Pressable>
@@ -600,7 +630,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   ✨ Friends Avatar
                 </Text>
                 <Text style={styles.avatarChangeName} numberOfLines={1}>
-                  {ANIMALS[profile.friendAvatar.animal].name}
+                  {getAnimalMeta(profile.friendAvatar.animal).name}
                 </Text>
                 <Text style={styles.avatarChangeTap}>Tap to change</Text>
               </Pressable>
@@ -678,7 +708,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               {circles.map((circle) => (
                 <View key={`leave-${circle.id}`} style={styles.circleLeaveRow}>
                   <Text style={styles.circleLeaveEmoji}>
-                    {ANIMALS[circle.avatar.animal].emoji}
+                    {getAnimalMeta(circle.avatar.animal).emoji}
                   </Text>
                   <View style={styles.toggleTextCol}>
                     <Text style={styles.circleLeaveName} numberOfLines={1}>
@@ -689,8 +719,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     </Text>
                   </View>
                   <Pressable
+                    disabled={actionBusy}
                     onPress={() => confirmLeaveCircle(circle)}
-                    style={styles.circleLeaveBtn}
+                    hitSlop={6}
+                    style={[
+                      styles.circleLeaveBtn,
+                      actionBusy && styles.dangerBtnDisabled,
+                    ]}
                   >
                     <Text style={styles.circleLeaveBtnText}>Leave</Text>
                   </Pressable>
@@ -698,8 +733,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ))}
               {hasPartner && (
                 <Pressable
+                  disabled={actionBusy}
                   onPress={confirmUnpairPartner}
-                  style={styles.dangerBtn}
+                  style={[
+                    styles.dangerBtnFull,
+                    actionBusy && styles.dangerBtnDisabled,
+                  ]}
                 >
                   <Text style={styles.dangerBtnText}>Unpair Partner</Text>
                 </Pressable>
@@ -746,121 +785,129 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             onPress={() => setEditingTarget(null)}
           />
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>
-              {editingTarget?.kind === 'partner'
-                ? '💕 Choose Partner Avatar'
-                : editingTarget?.kind === 'circle'
-                  ? `✨ Avatar for ${editingTarget.name}`
-                  : '✨ Choose Friend Circle Avatar'}
-            </Text>
-
-            <View style={styles.modalPreviewWrap}>
-              <AnimalAvatar
-                animal={draftAvatar.animal}
-                color={draftAvatar.color}
-                groupType={
-                  editingTarget?.kind === 'partner' ? 'partner' : 'circle'
-                }
-                size={76}
-                reaction="tap_happy"
-              />
-              <Text style={styles.modalPreviewName}>
-                {ANIMALS[draftAvatar.animal].name}
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.modalScrollContent}
+            >
+              <Text style={styles.modalTitle}>
+                {editingTarget?.kind === 'partner'
+                  ? '💕 Choose Partner Avatar'
+                  : editingTarget?.kind === 'circle'
+                    ? `✨ Avatar for ${editingTarget.name}`
+                    : '✨ Choose Friend Circle Avatar'}
               </Text>
-            </View>
 
-            {!!duplicateNote && (
-              <View style={styles.duplicateBanner}>
-                <Text style={styles.duplicateText}>{duplicateNote}</Text>
-              </View>
-            )}
-
-            <View style={styles.animalGrid}>
-              {ANIMAL_LIST.map((animal) => {
-                const selected = draftAvatar.animal === animal.id;
-                const usedByOther =
-                  usedByOthersMap.has(animal.id) &&
-                  usedByOthersMap.size < ANIMAL_LIST.length;
-
-                return (
-                  <Pressable
-                    key={animal.id}
-                    onPress={() => handlePickAnimal(animal.id)}
-                    style={[
-                      styles.animalCell,
-                      selected && {
-                        backgroundColor:
-                          editingTarget?.kind === 'partner'
-                            ? cozyColors.partnerSoft
-                            : cozyColors.friendsSoft,
-                        borderColor:
-                          editingTarget?.kind === 'partner'
-                            ? cozyColors.partner
-                            : cozyColors.friends,
-                      },
-                      usedByOther && { opacity: 0.45 },
-                    ]}
-                  >
-                    <AnimalAvatar
-                      animal={animal.id}
-                      color={animal.defaultColor}
-                      groupType={
-                        editingTarget?.kind === 'partner' ? 'partner' : 'circle'
-                      }
-                      size={44}
-                      showRing={selected}
-                      interactive={false}
-                    />
-                    <Text style={styles.animalCellLabel} numberOfLines={1}>
-                      {animal.name.split(' ')[1] ?? animal.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={styles.swatchRow}>
-              {PASTEL_AVATAR_COLORS.map((hex) => (
-                <Pressable
-                  key={hex}
-                  onPress={() =>
-                    setDraftAvatar((prev) => ({ ...prev, color: hex }))
+              <View style={styles.modalPreviewWrap}>
+                <AnimalAvatar
+                  animal={draftAvatar.animal}
+                  color={draftAvatar.color}
+                  groupType={
+                    editingTarget?.kind === 'partner' ? 'partner' : 'circle'
                   }
-                  style={[
-                    styles.swatch,
-                    { backgroundColor: hex },
-                    draftAvatar.color === hex && styles.swatchSelected,
-                  ]}
+                  size={76}
+                  reaction="tap_happy"
                 />
-              ))}
-            </View>
-
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setEditingTarget(null)}
-                style={styles.cancelBtn}
-              >
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                disabled={savingAvatar}
-                onPress={() => void handleSaveAvatar()}
-                style={[
-                  styles.saveBtn,
-                  {
-                    backgroundColor:
-                      editingTarget?.kind === 'partner'
-                        ? cozyColors.partner
-                        : cozyColors.friends,
-                    opacity: savingAvatar ? 0.6 : 1,
-                  },
-                ]}
-              >
-                <Text style={styles.saveBtnText}>
-                  {savingAvatar ? 'Saving…' : 'Save Avatar'}
+                <Text style={styles.modalPreviewName}>
+                  {getAnimalMeta(draftAvatar.animal).name}
                 </Text>
-              </Pressable>
-            </View>
+              </View>
+
+              {!!duplicateNote && (
+                <View style={styles.duplicateBanner}>
+                  <Text style={styles.duplicateText}>{duplicateNote}</Text>
+                </View>
+              )}
+
+              <View style={styles.animalGrid}>
+                {ANIMAL_LIST.map((animal) => {
+                  const selected = draftAvatar.animal === animal.id;
+                  const usedByOther =
+                    usedByOthersMap.has(animal.id) &&
+                    usedByOthersMap.size < ANIMAL_LIST.length;
+
+                  return (
+                    <Pressable
+                      key={animal.id}
+                      onPress={() => handlePickAnimal(animal.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Select ${animal.name}`}
+                      style={[
+                        styles.animalCell,
+                        selected && {
+                          backgroundColor:
+                            editingTarget?.kind === 'partner'
+                              ? cozyColors.partnerSoft
+                              : cozyColors.friendsSoft,
+                          borderColor:
+                            editingTarget?.kind === 'partner'
+                              ? cozyColors.partner
+                              : cozyColors.friends,
+                        },
+                        usedByOther && { opacity: 0.45 },
+                      ]}
+                    >
+                      <AnimalAvatar
+                        animal={animal.id}
+                        color={animal.defaultColor}
+                        groupType={
+                          editingTarget?.kind === 'partner' ? 'partner' : 'circle'
+                        }
+                        size={44}
+                        showRing={selected}
+                        interactive={false}
+                      />
+                      <Text style={styles.animalCellLabel} numberOfLines={1}>
+                        {animal.shortName}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.swatchRow}>
+                {PASTEL_AVATAR_COLORS.map((hex) => (
+                  <Pressable
+                    key={hex}
+                    onPress={() =>
+                      setDraftAvatar((prev) => ({ ...prev, color: hex }))
+                    }
+                    style={[
+                      styles.swatch,
+                      { backgroundColor: hex },
+                      draftAvatar.color === hex && styles.swatchSelected,
+                    ]}
+                  />
+                ))}
+              </View>
+
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={() => setEditingTarget(null)}
+                  style={styles.cancelBtn}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  disabled={savingAvatar}
+                  onPress={() => void handleSaveAvatar()}
+                  style={[
+                    styles.saveBtn,
+                    {
+                      backgroundColor:
+                        editingTarget?.kind === 'partner'
+                          ? cozyColors.partner
+                          : cozyColors.friends,
+                      opacity: savingAvatar ? 0.6 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={styles.saveBtnText}>
+                    {savingAvatar ? 'Saving…' : 'Save Avatar'}
+                  </Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -971,7 +1018,6 @@ const styles = StyleSheet.create({
   },
   avatarChangeBox: {
     width: '48%',
-    flexGrow: 1,
     borderRadius: cozyRadii.md,
     padding: 12,
     borderWidth: 1.5,
@@ -1091,6 +1137,15 @@ const styles = StyleSheet.create({
     borderColor: cozyColors.danger,
     alignItems: 'center',
   },
+  dangerBtnFull: {
+    width: '100%',
+    paddingVertical: 12,
+    borderRadius: cozyRadii.md,
+    backgroundColor: cozyColors.dangerSoft,
+    borderWidth: 1.5,
+    borderColor: cozyColors.danger,
+    alignItems: 'center',
+  },
   dangerBtnDisabled: {
     opacity: 0.4,
   },
@@ -1111,8 +1166,11 @@ const styles = StyleSheet.create({
     padding: cozySpacing.lg,
     borderWidth: 1.5,
     borderColor: cozyColors.border,
-    gap: 12,
+    maxHeight: '88%',
     ...cozyShadows.floating,
+  },
+  modalScrollContent: {
+    gap: 12,
   },
   modalTitle: {
     fontSize: 18,
@@ -1145,7 +1203,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    justifyContent: 'space-between',
+    justifyContent: 'flex-start',
   },
   animalCell: {
     width: '23%',

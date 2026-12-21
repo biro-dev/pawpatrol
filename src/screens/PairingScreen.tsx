@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AvatarConfig, Group, GroupType, InviteCode } from '../types/models';
-import { ANIMALS } from '../constants/animals';
+import { getAnimalMeta } from '../constants/animals';
 import {
   cozyColors,
   cozyRadii,
@@ -69,15 +69,35 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
   );
   const [codeInput, setCodeInput] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    if (!activeInviteCode?.expiresAt) return;
+    const msLeft = Date.parse(activeInviteCode.expiresAt) - Date.now();
+    if (!Number.isFinite(msLeft) || msLeft <= 0) {
+      setNowMs(Date.now());
+      return;
+    }
+    const t = setTimeout(() => setNowMs(Date.now()), Math.min(msLeft + 500, 2_147_483_000));
+    return () => clearTimeout(t);
+  }, [activeInviteCode]);
+
   const groupType: GroupType = tab === 'partner' ? 'partner' : 'circle';
   const accent = getGroupAccent(groupType);
+  const isInviteFresh =
+    activeInviteCode &&
+    (!activeInviteCode.expiresAt ||
+      !Number.isFinite(Date.parse(activeInviteCode.expiresAt)) ||
+      Date.parse(activeInviteCode.expiresAt) > nowMs);
   const visibleInvite =
-    activeInviteCode && activeInviteCode.type === groupType
+    isInviteFresh && activeInviteCode && activeInviteCode.type === groupType
       ? activeInviteCode
       : null;
 
@@ -90,35 +110,62 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
     ? visibleInvite.code.split('').join(' ')
     : null;
 
-  const handleGenerate = () => {
+  const busy = isLoading || generating || joining;
+
+  const handleGenerate = async () => {
+    if (busy) return;
     setLocalError(null);
-    if (groupType === 'circle') {
-      void onGenerateInvite(
-        'circle',
-        circleName.trim() || `Friend Circle ${allCircles.length + 1}`,
-        { createNew: true },
-      );
-      setCircleName('');
-    } else {
-      void onGenerateInvite('partner');
+    setSuccessBanner(null);
+    setGenerating(true);
+    try {
+      if (groupType === 'circle') {
+        await onGenerateInvite(
+          'circle',
+          circleName.trim() || `Friend Circle ${allCircles.length + 1}`,
+          { createNew: true },
+        );
+        setCircleName('');
+      } else {
+        await onGenerateInvite('partner');
+      }
+    } finally {
+      setGenerating(false);
     }
   };
 
-  const handleInviteExistingCircle = (circle: Group) => {
+  const handleInviteExistingCircle = async (circle: Group) => {
+    if (busy) return;
     setLocalError(null);
-    void onGenerateInvite('circle', circle.name ?? 'Friend Circle', {
-      groupId: circle.id,
-    });
+    setSuccessBanner(null);
+    setGenerating(true);
+    try {
+      await onGenerateInvite('circle', circle.name ?? 'Friend Circle', {
+        groupId: circle.id,
+      });
+    } finally {
+      setGenerating(false);
+    }
   };
 
-  const handleJoin = () => {
+  const handleJoin = async () => {
+    if (busy) return;
     const cleaned = codeInput.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     if (cleaned.length !== 6) {
       setLocalError('Please enter a 6-character invite code.');
       return;
     }
     setLocalError(null);
-    void onRedeemInvite(cleaned, groupType);
+    setSuccessBanner(null);
+    setJoining(true);
+    try {
+      await onRedeemInvite(cleaned, groupType);
+      setCodeInput('');
+      setSuccessBanner('Connected! You are now paired 🎉');
+    } catch {
+      // Error surfaced via errorMessage prop
+    } finally {
+      setJoining(false);
+    }
   };
 
   const handleShare = async () => {
@@ -144,7 +191,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
   return (
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.flex}
       >
         <ScrollView
@@ -152,7 +199,22 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <Text style={styles.title}>Connect Your People 💌</Text>
+          <View style={styles.headerRow}>
+            <Text style={[styles.title, styles.flex]}>
+              Connect Your People 💌
+            </Text>
+            {onContinueToApp && (
+              <Pressable
+                onPress={onContinueToApp}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Close pairing screen"
+                style={styles.closeBtn}
+              >
+                <Text style={styles.closeBtnText}>✕</Text>
+              </Pressable>
+            )}
+          </View>
           <Text style={styles.subtitle}>
             Pair 1-to-1 with your partner and/or join a cozy Friend Circle of up
             to 12 friends.
@@ -164,6 +226,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
               onPress={() => {
                 setTab('partner');
                 setLocalError(null);
+                setSuccessBanner(null);
               }}
               style={[
                 styles.tabBtn,
@@ -174,6 +237,9 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
               ]}
             >
               <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
                 style={[
                   styles.tabText,
                   tab === 'partner' && { color: cozyColors.partnerDeep },
@@ -187,6 +253,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
               onPress={() => {
                 setTab('friends');
                 setLocalError(null);
+                setSuccessBanner(null);
               }}
               style={[
                 styles.tabBtn,
@@ -197,6 +264,9 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
               ]}
             >
               <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
                 style={[
                   styles.tabText,
                   tab === 'friends' && { color: cozyColors.friendsDeep },
@@ -252,7 +322,8 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                     circleMemberCounts[c.id] ??
                     (c.id === circleGroup?.id ? circleMemberCount : 1);
                   const av = circleAvatars[c.id];
-                  const emoji = av ? ANIMALS[av.animal].emoji : '🐾';
+                  const emoji = av ? getAnimalMeta(av.animal).emoji : '🐾';
+                  const isFull = count >= 12;
                   return (
                     <View key={c.id} style={styles.circleItemRow}>
                       <Text style={styles.circleItemEmoji}>{emoji}</Text>
@@ -265,18 +336,32 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                         </Text>
                       </View>
                       <Pressable
-                        disabled={isLoading}
-                        onPress={() => handleInviteExistingCircle(c)}
-                        style={styles.circleInviteChip}
+                        disabled={busy || isFull}
+                        onPress={() => void handleInviteExistingCircle(c)}
+                        style={[
+                          styles.circleInviteChip,
+                          isFull && styles.circleInviteChipFull,
+                        ]}
                       >
-                        <Text style={styles.circleInviteChipText}>
-                          Invite
+                        <Text
+                          style={[
+                            styles.circleInviteChipText,
+                            isFull && { color: cozyColors.textMuted },
+                          ]}
+                        >
+                          {isFull ? 'Full' : 'Invite'}
                         </Text>
                       </Pressable>
                     </View>
                   );
                 })}
               </View>
+            </View>
+          )}
+
+          {!!successBanner && !combinedError && (
+            <View style={styles.successBanner}>
+              <Text style={styles.successText}>{successBanner}</Text>
             </View>
           )}
 
@@ -331,7 +416,13 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                     ? `Invite Code for ${inviteTargetCircle.name || 'Friend Circle'}`
                     : 'Your 6-Char Invite Code'}
                 </Text>
-                <Text selectable style={styles.codeValue}>
+                <Text
+                  selectable
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={styles.codeValue}
+                >
                   {formattedCode}
                 </Text>
                 <Text style={styles.codeMeta}>
@@ -348,12 +439,12 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                     <Text style={styles.smallActionText}>📤 Share Code</Text>
                   </Pressable>
                   <Pressable
-                    disabled={isLoading}
+                    disabled={busy}
                     onPress={() => {
                       if (inviteTargetCircle) {
-                        handleInviteExistingCircle(inviteTargetCircle);
+                        void handleInviteExistingCircle(inviteTargetCircle);
                       } else {
-                        handleGenerate();
+                        void handleGenerate();
                       }
                     }}
                     style={styles.smallGhostBtn}
@@ -366,15 +457,16 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
 
             {(tab === 'friends' || !formattedCode) && (
               <Pressable
-                disabled={isLoading}
-                onPress={handleGenerate}
+                disabled={busy}
+                onPress={() => void handleGenerate()}
                 style={[
                   styles.primaryBtn,
                   { backgroundColor: accent.primary },
+                  busy && { opacity: 0.7 },
                 ]}
               >
                 <Text style={styles.primaryBtnText}>
-                  {isLoading
+                  {generating
                     ? 'Generating...'
                     : tab === 'partner'
                       ? '✨ Generate Partner Code'
@@ -407,12 +499,16 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
               autoCapitalize="characters"
               autoCorrect={false}
               maxLength={6}
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                if (codeInput.length === 6) void handleJoin();
+              }}
               style={styles.codeInput}
             />
 
             <Pressable
-              disabled={isLoading || codeInput.length < 6}
-              onPress={handleJoin}
+              disabled={busy || codeInput.length < 6}
+              onPress={() => void handleJoin()}
               style={[
                 styles.joinBtn,
                 {
@@ -429,7 +525,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                   codeInput.length < 6 && { color: cozyColors.textMuted },
                 ]}
               >
-                {isLoading ? 'Joining...' : 'Join with Code 🐾'}
+                {joining ? 'Joining...' : 'Join with Code 🐾'}
               </Text>
             </Pressable>
           </View>
@@ -439,7 +535,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
               <Text style={styles.skipBtnText}>
                 {partnerGroup || allCircles.length > 0
                   ? 'Go to Dashboard →'
-                  : 'Skip for now (Preview Demo Mode) →'}
+                  : 'Back to Dashboard →'}
               </Text>
             </Pressable>
           )}
@@ -461,6 +557,25 @@ const styles = StyleSheet.create({
     padding: cozySpacing.lg,
     gap: 16,
     paddingBottom: 36,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  closeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: cozyColors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeBtnText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: cozyColors.textSecondary,
   },
   title: {
     ...cozyTypography.title,
@@ -546,10 +661,25 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: cozyRadii.pill,
   },
+  circleInviteChipFull: {
+    backgroundColor: cozyColors.surfaceMuted,
+  },
   circleInviteChipText: {
     fontSize: 12,
     fontWeight: '800',
     color: cozyColors.text,
+  },
+  successBanner: {
+    backgroundColor: cozyColors.successSoft,
+    borderRadius: cozyRadii.md,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: cozyColors.success,
+  },
+  successText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2B7D56',
   },
   errorBanner: {
     backgroundColor: cozyColors.dangerSoft,

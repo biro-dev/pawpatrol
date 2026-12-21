@@ -82,7 +82,7 @@ const PATTERN_OPTIONS: PatternOption[] = [
 
 const SOS_HOLD_MS = 1200;
 
-export const BuzzBar: React.FC<BuzzBarProps> = ({
+export const BuzzBar: React.FC<BuzzBarProps> = React.memo(({
   groupType,
   targetName,
   targetUserId,
@@ -96,7 +96,12 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
 }) => {
   const accent = getGroupAccent(groupType);
   const [selectedPattern, setSelectedPattern] = useState<BuzzPattern>('heartbeat');
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
+    lastNormalBuzzAtMs
+      ? Math.max(0, Math.ceil((cooldownMs - (Date.now() - lastNormalBuzzAtMs)) / 1000))
+      : 0,
+  );
+  const [btnWidth, setBtnWidth] = useState(0);
   const [isHoldingSos, setIsHoldingSos] = useState(false);
   const [sosHint, setSosHint] = useState<string | null>(null);
   const [justSentLabel, setJustSentLabel] = useState<string | null>(null);
@@ -112,27 +117,30 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
     PATTERN_OPTIONS.find((p) => p.pattern === selectedPattern) ??
     PATTERN_OPTIONS[0];
 
-  const remainingMs =
-    selectedPattern === 'sos' || !lastNormalBuzzAtMs
-      ? 0
-      : Math.max(0, cooldownMs - (nowMs - lastNormalBuzzAtMs));
-  const isCoolingDown = remainingMs > 0;
-  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const isCoolingDown = selectedPattern !== 'sos' && remainingSeconds > 0;
 
-  // Tick cooldown timer smoothly while cooling down
+  // Tick cooldown timer once per second change while cooling down
   useEffect(() => {
-    if (!lastNormalBuzzAtMs) return;
-    const elapsed = Date.now() - lastNormalBuzzAtMs;
-    if (elapsed >= cooldownMs) return;
+    if (!lastNormalBuzzAtMs) {
+      setRemainingSeconds(0);
+      return;
+    }
+    const calcSec = () =>
+      Math.max(
+        0,
+        Math.ceil((cooldownMs - (Date.now() - lastNormalBuzzAtMs)) / 1000),
+      );
+    const initial = calcSec();
+    setRemainingSeconds(initial);
+    if (initial <= 0) return;
 
-    setNowMs(Date.now());
     const interval = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current - lastNormalBuzzAtMs >= cooldownMs) {
+      const next = calcSec();
+      setRemainingSeconds((prev) => (prev === next ? prev : next));
+      if (next <= 0) {
         clearInterval(interval);
       }
-    }, 200);
+    }, 500);
 
     return () => clearInterval(interval);
   }, [lastNormalBuzzAtMs, cooldownMs]);
@@ -230,7 +238,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
       toValue: 1,
       duration: SOS_HOLD_MS,
       easing: Easing.linear,
-      useNativeDriver: false,
+      useNativeDriver: true,
     });
     sosAnimRef.current.start();
 
@@ -241,7 +249,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
       Animated.timing(sosProgressAnim, {
         toValue: 0,
         duration: 240,
-        useNativeDriver: false,
+        useNativeDriver: true,
       }).start();
     }, SOS_HOLD_MS);
   };
@@ -262,14 +270,14 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
     Animated.timing(sosProgressAnim, {
       toValue: 0,
       duration: 180,
-      useNativeDriver: false,
+      useNativeDriver: true,
     }).start();
   };
 
   const isSos = selectedPattern === 'sos';
-  const progressWidth = sosProgressAnim.interpolate({
+  const progressTranslateX = sosProgressAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
+    outputRange: [-(btnWidth || 320), 0],
   });
 
   const recipientLabel = getRecipientDisplayLabel();
@@ -354,6 +362,9 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
             >
               <Text style={styles.patternEmoji}>{item.emoji}</Text>
               <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
                 style={[
                   styles.patternLabel,
                   active && {
@@ -371,6 +382,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
       {/* Prominent Buzz / Hold-for-SOS button */}
       <Pressable
         disabled={disabled || (!isSos && isCoolingDown)}
+        onLayout={(e) => setBtnWidth(e.nativeEvent.layout.width)}
         onPress={isSos ? undefined : handleNormalBuzzPress}
         onPressIn={isSos ? handleSosPressIn : undefined}
         onPressOut={isSos ? handleSosPressOut : undefined}
@@ -394,14 +406,14 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
             : `Buzz ${recipientLabel} with ${currentPatternMeta.label} pattern`
         }
       >
-        {/* SOS hold safety fill bar */}
+        {/* SOS hold safety fill bar (native-driver translateX) */}
         {isSos && (
           <Animated.View
             pointerEvents="none"
             style={[
               styles.sosFillBar,
               {
-                width: progressWidth,
+                transform: [{ translateX: progressTranslateX }],
               },
             ]}
           />
@@ -469,7 +481,9 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
       )}
     </View>
   );
-};
+});
+
+BuzzBar.displayName = 'BuzzBar';
 
 const styles = StyleSheet.create({
   card: {
@@ -480,18 +494,6 @@ const styles = StyleSheet.create({
     borderColor: cozyColors.border,
     gap: 12,
     ...cozyShadows.card,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 4,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: cozyColors.text,
   },
   hint: {
     fontSize: 12,
@@ -553,6 +555,7 @@ const styles = StyleSheet.create({
   sosFillBar: {
     position: 'absolute',
     left: 0,
+    right: 0,
     top: 0,
     bottom: 0,
     backgroundColor: cozyColors.danger,

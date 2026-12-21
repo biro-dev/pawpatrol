@@ -4,6 +4,7 @@ import { AnimalId } from '../types/models';
 export interface AnimalMetadata {
   id: AnimalId;
   name: string;
+  shortName: string;
   emoji: string;
   defaultColor: string;
   furColor: string;
@@ -74,6 +75,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   bunny: {
     id: 'bunny',
     name: 'Mochi Bunny',
+    shortName: 'Bunny',
     emoji: '🐰',
     defaultColor: '#FFD6E5',
     furColor: '#FFF9FB',
@@ -86,6 +88,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   cat: {
     id: 'cat',
     name: 'White Cat',
+    shortName: 'Cat',
     emoji: '🐱',
     defaultColor: '#E5DBFF',
     furColor: '#FFFFFF',
@@ -98,6 +101,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   shiba: {
     id: 'shiba',
     name: 'Honey Shiba',
+    shortName: 'Shiba',
     emoji: '🐶',
     defaultColor: '#FFE5B4',
     furColor: '#F5B971',
@@ -110,6 +114,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   fox: {
     id: 'fox',
     name: 'Red Panda',
+    shortName: 'Red Panda',
     emoji: '🦊',
     defaultColor: '#FFD8BE',
     furColor: '#E46E3C',
@@ -122,6 +127,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   cow: {
     id: 'cow',
     name: 'Milky Cow',
+    shortName: 'Cow',
     emoji: '🐮',
     defaultColor: '#DCEEFF',
     furColor: '#FFFFFF',
@@ -134,6 +140,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   dragon: {
     id: 'dragon',
     name: 'Mint Dragon',
+    shortName: 'Dragon',
     emoji: '🐉',
     defaultColor: '#D0F4DE',
     furColor: '#7FD9A8',
@@ -146,6 +153,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   bear: {
     id: 'bear',
     name: 'Cocoa Bear',
+    shortName: 'Bear',
     emoji: '🐻',
     defaultColor: '#EAD4C3',
     furColor: '#C59573',
@@ -158,6 +166,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   duck: {
     id: 'duck',
     name: 'Butter Duck',
+    shortName: 'Duck',
     emoji: '🐥',
     defaultColor: '#FFF0B3',
     furColor: '#FFE680',
@@ -170,6 +179,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   frog: {
     id: 'frog',
     name: 'Matcha Frog',
+    shortName: 'Frog',
     emoji: '🐸',
     defaultColor: '#D0F4DE',
     furColor: '#9BE0B0',
@@ -182,6 +192,7 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   panda: {
     id: 'panda',
     name: 'Boba Panda',
+    shortName: 'Panda',
     emoji: '🐼',
     defaultColor: '#DCEEFF',
     furColor: '#FFFFFF',

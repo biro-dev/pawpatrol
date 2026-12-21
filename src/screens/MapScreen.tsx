@@ -79,7 +79,7 @@ function formatDistanceCompact(
   return meters < 1000 ? `${Math.round(meters)} m` : `${(meters / 1000).toFixed(1)} km`;
 }
 
-export const MapScreen: React.FC<MapScreenProps> = ({
+const MapScreenInner: React.FC<MapScreenProps> = ({
   profile,
   myLocation = null,
   partner = null,
@@ -191,8 +191,10 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   }, [filter, partner, partnerGroupId, activeFriendsList]);
 
   const visiblePlaces = useMemo(() => {
-    if (filter === 'partner' && partnerGroupId) {
-      return savedPlaces.filter((p) => p.groupId === partnerGroupId);
+    if (filter === 'partner') {
+      return partnerGroupId
+        ? savedPlaces.filter((p) => p.groupId === partnerGroupId)
+        : [];
     }
     if (filter === 'friends') {
       if (selectedCircleFilterId !== 'all') {
@@ -204,9 +206,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
           : circleGroupId
             ? new Set([circleGroupId])
             : null;
-      if (ids) {
-        return savedPlaces.filter((p) => ids.has(p.groupId));
-      }
+      return ids ? savedPlaces.filter((p) => ids.has(p.groupId)) : [];
     }
     return savedPlaces;
   }, [savedPlaces, filter, partnerGroupId, circleGroupId, circleGroupIds, selectedCircleFilterId]);
@@ -262,7 +262,12 @@ export const MapScreen: React.FC<MapScreenProps> = ({
     cameraRef.current?.fitBounds(
       [maxLng + lngPad, maxLat + latPad],
       [minLng - lngPad, minLat - latPad],
-      [insets.top + 90, 56, 220, 56],
+      [
+        insets.top + (showCircleSubFilter ? 128 : 92),
+        56,
+        sheetExpanded ? 210 : 120,
+        56,
+      ],
       700,
     );
   };
@@ -281,7 +286,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
     fitCoords(coords);
   }, [myLocation, partner?.location, friends]);
 
-  // Bug fix M2: Fly to focusUserId ONCE per navigation request instead of fighting user pan on every GPS tick
+  // Bug fix M2: Fly to focusUserId ONCE per navigation request and ensure filter doesn't hide them
   useEffect(() => {
     if (!focusUserId) {
       lastFocusedIdRef.current = null;
@@ -289,14 +294,24 @@ export const MapScreen: React.FC<MapScreenProps> = ({
     }
     if (lastFocusedIdRef.current === focusUserId) return;
 
-    const target =
-      partner?.userId === focusUserId
-        ? partner
-        : friends.find((f) => f.userId === focusUserId);
+    const isPartnerTarget = partner?.userId === focusUserId;
+    const target = isPartnerTarget
+      ? partner
+      : friends.find((f) => f.userId === focusUserId);
     if (!target) return;
 
     lastFocusedIdRef.current = focusUserId;
     hasAutoCenteredRef.current = true;
+    if (isPartnerTarget && filter === 'friends') {
+      setFilter('all');
+    } else if (!isPartnerTarget && filter === 'partner') {
+      setFilter('all');
+    } else if (!isPartnerTarget && filter === 'friends' && selectedCircleFilterId !== 'all') {
+      const inCurrentCircle = (friendsByCircle?.[selectedCircleFilterId] ?? []).some(
+        (f) => f.userId === focusUserId,
+      );
+      if (!inCurrentCircle) setSelectedCircleFilterId('all');
+    }
     setSelectedUserId(focusUserId);
     setSheetExpanded(true);
 
@@ -304,7 +319,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
       flyToCoord(target.location.lng, target.location.lat, 15);
     }
     onClearFocusUser?.();
-  }, [focusUserId, partner, friends, onClearFocusUser]);
+  }, [focusUserId, partner, friends, filter, selectedCircleFilterId, friendsByCircle, onClearFocusUser]);
 
   // Clear selection if current filter hides the selected buddy
   useEffect(() => {
@@ -324,14 +339,17 @@ export const MapScreen: React.FC<MapScreenProps> = ({
 
   const handleRecenterPartner = () => {
     if (!partner?.location) return;
+    if (filter === 'friends') setFilter('all');
     setSelectedUserId(partner.userId);
+    setSheetExpanded(true);
     flyToCoord(partner.location.lng, partner.location.lat, 15);
   };
 
   const handleRecenterFriends = () => {
-    const coords: Array<[number, number]> = friends
-      .filter((f) => !!f.location)
-      .map((f) => [f.location!.lng, f.location!.lat]);
+    if (filter === 'partner') setFilter('all');
+    const coords: Array<[number, number]> = activeFriendsList
+      .filter((entry) => !!entry.person.location)
+      .map((entry) => [entry.person.location!.lng, entry.person.location!.lat]);
     fitCoords(coords);
   };
 
@@ -372,7 +390,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
         style={styles.map}
         mapStyle={resolvedStyleUrl}
         logoEnabled={false}
-        attributionPosition={{ bottom: 16, right: 12 }}
+        attributionPosition={{ bottom: sheetExpanded ? 156 : 74, right: 12 }}
       >
         <Camera
           ref={cameraRef}
@@ -508,6 +526,9 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                 ]}
               >
                 <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
                   style={[
                     styles.filterPillText,
                     active && styles.filterPillTextActive,
@@ -593,11 +614,12 @@ export const MapScreen: React.FC<MapScreenProps> = ({
           <Text style={styles.recenterLabel}>Partner</Text>
         </Pressable>
         <Pressable
-          disabled={friends.every((f) => !f.location)}
+          disabled={activeFriendsList.every((e) => !e.person.location)}
           onPress={handleRecenterFriends}
           style={[
             styles.recenterBtn,
-            friends.every((f) => !f.location) && styles.recenterBtnDisabled,
+            activeFriendsList.every((e) => !e.person.location) &&
+              styles.recenterBtnDisabled,
           ]}
         >
           <Text style={styles.recenterIcon}>✨</Text>
@@ -613,6 +635,11 @@ export const MapScreen: React.FC<MapScreenProps> = ({
       <View style={styles.bottomSheet}>
         <Pressable
           onPress={() => setSheetExpanded((prev) => !prev)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={
+            sheetExpanded ? 'Collapse map sheet' : 'Expand map sheet'
+          }
           style={styles.sheetHandleWrap}
         >
           <View style={styles.sheetHandle} />
@@ -627,6 +654,13 @@ export const MapScreen: React.FC<MapScreenProps> = ({
               statusEmoji: selectedEntry.person.status?.emoji,
             },
           );
+          const selectedBatteryColors =
+            typeof selectedEntry.person.location?.batteryLevel === 'number'
+              ? getBatteryPillColors(
+                  selectedEntry.person.location.batteryLevel,
+                  selectedEntry.person.location.isCharging,
+                )
+              : null;
           return (
           <View style={styles.selectedSheetContent}>
             <View style={styles.selectedHeaderRow}>
@@ -669,27 +703,18 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                 </Text>
               </View>
 
-              {typeof selectedEntry.person.location?.batteryLevel === 'number' && (
+              {selectedBatteryColors &&
+                typeof selectedEntry.person.location?.batteryLevel === 'number' && (
                 <View
                   style={[
                     styles.sheetBatteryPill,
-                    {
-                      backgroundColor: getBatteryPillColors(
-                        selectedEntry.person.location.batteryLevel,
-                        selectedEntry.person.location.isCharging,
-                      ).bg,
-                    },
+                    { backgroundColor: selectedBatteryColors.bg },
                   ]}
                 >
                   <Text
                     style={[
                       styles.sheetBatteryText,
-                      {
-                        color: getBatteryPillColors(
-                          selectedEntry.person.location.batteryLevel,
-                          selectedEntry.person.location.isCharging,
-                        ).text,
-                      },
+                      { color: selectedBatteryColors.text },
                     ]}
                   >
                     {selectedEntry.person.location.isCharging ? '⚡ ' : '🔋 '}
@@ -700,6 +725,9 @@ export const MapScreen: React.FC<MapScreenProps> = ({
 
               <Pressable
                 onPress={() => setSelectedUserId(null)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Close buddy details"
                 style={styles.closeSelectedBtn}
               >
                 <Text style={styles.closeSelectedText}>✕</Text>
@@ -824,6 +852,8 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   );
 };
 
+export const MapScreen = React.memo(MapScreenInner);
+
 const styles = StyleSheet.create({
   root: {
     flex: 1,
@@ -847,11 +877,12 @@ const styles = StyleSheet.create({
   },
   filterPill: {
     backgroundColor: cozyColors.surface,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: cozyRadii.pill,
     borderWidth: 1.5,
     borderColor: cozyColors.border,
+    flexShrink: 1,
     ...cozyShadows.bubble,
   },
   filterPillText: {
@@ -895,28 +926,28 @@ const styles = StyleSheet.create({
   recenterCol: {
     position: 'absolute',
     right: 12,
-    gap: 8,
+    gap: 6,
   },
   recenterBtn: {
     backgroundColor: cozyColors.surface,
     borderRadius: cozyRadii.pill,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
     alignItems: 'center',
-    minWidth: 50,
+    minWidth: 46,
     ...cozyShadows.bubble,
   },
   recenterBtnDisabled: {
     opacity: 0.45,
   },
   recenterIcon: {
-    fontSize: 16,
+    fontSize: 15,
   },
   recenterLabel: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '800',
     color: cozyColors.text,
-    marginTop: 2,
+    marginTop: 1,
   },
   placeMarker: {
     flexDirection: 'row',

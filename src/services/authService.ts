@@ -8,6 +8,7 @@ import {
   writeJSON,
 } from '../config/supabase';
 import type { AnimalId, AvatarConfig, DistanceUnit, UserProfile } from '../types/models';
+import { FloatingAvatarBridge } from '../native/FloatingAvatarBridge';
 
 // -----------------------------------------------------------------------------
 // Constants / mapping
@@ -100,8 +101,10 @@ const KEY_DEMO_USER = 'demo.userId';
 const KEY_DEMO_PROFILES = 'demo.profiles';
 const KEY_PUSH_TOKEN = 'auth.pushToken';
 const KEY_ONBOARDED = 'auth.onboarded';
+const KEY_CACHED_PROFILE = 'auth.cachedProfile';
 
 let cachedUserId: string | null = null;
+let authSubscribed = false;
 const authEmitter = createEmitter<string | null>();
 
 /** Synchronous accessor (null until `initAuth()` has resolved). */
@@ -150,6 +153,28 @@ async function loadDemoProfiles(): Promise<Record<string, UserProfile>> {
 // Session
 // -----------------------------------------------------------------------------
 /**
+ * If native FloatingAvatarService rotated Supabase tokens while JS was closed,
+ * hydrate JS Auth via `setSession()` BEFORE `getSession()` / `startAutoRefresh()` runs
+ * so refresh-token reuse detection never revokes anonymous sessions.
+ */
+export async function hydrateNativeRefreshedSession(): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  try {
+    const rotated = await FloatingAvatarBridge.consumeRefreshedTokens();
+    if (!rotated) return;
+    const { data, error } = await getSupabase().auth.setSession({
+      access_token: rotated.accessToken,
+      refresh_token: rotated.refreshToken,
+    });
+    if (!error && data.session?.user.id) {
+      setUser(data.session.user.id);
+    }
+  } catch (err) {
+    console.warn('[authService] hydrateNativeRefreshedSession failed:', err);
+  }
+}
+
+/**
  * Restore any persisted session. Call once at app start.
  * Resolves with the user id, or null when the user still has to sign in / onboard.
  */
@@ -159,13 +184,17 @@ export async function initAuth(): Promise<string | null> {
     setUser(id);
     return id;
   }
+  await hydrateNativeRefreshedSession();
   const sb = getSupabase();
   const { data } = await sb.auth.getSession();
   setUser(data.session?.user.id ?? null);
 
-  sb.auth.onAuthStateChange((_event, session) => {
-    setUser(session?.user.id ?? null);
-  });
+  if (!authSubscribed) {
+    authSubscribed = true;
+    sb.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user.id ?? null);
+    });
+  }
   return cachedUserId;
 }
 
@@ -227,6 +256,7 @@ export async function signOut(): Promise<void> {
   }
   await removeKey(KEY_PUSH_TOKEN);
   await removeKey(KEY_ONBOARDED);
+  await removeKey(KEY_CACHED_PROFILE);
   setUser(null);
 }
 
@@ -241,7 +271,11 @@ export async function fetchProfile(userId: string): Promise<UserProfile | null> 
   if (error) throw new Error(error.message);
   if (!data) return null;
   const token = userId === cachedUserId ? await readJSON<string | null>(KEY_PUSH_TOKEN, null) : null;
-  return mapProfileRow(data as unknown as ProfileRow, token);
+  const profile = mapProfileRow(data as unknown as ProfileRow, token);
+  if (userId === cachedUserId) {
+    void writeJSON(KEY_CACHED_PROFILE, profile);
+  }
+  return profile;
 }
 
 export async function fetchProfiles(userIds: string[]): Promise<UserProfile[]> {
@@ -257,14 +291,22 @@ export async function fetchProfiles(userIds: string[]): Promise<UserProfile[]> {
 
 export async function getMyProfile(): Promise<UserProfile | null> {
   const id = await getCurrentUserId();
-  return id ? fetchProfile(id) : null;
+  if (!id) return null;
+  try {
+    const fresh = await fetchProfile(id);
+    if (fresh) return fresh;
+  } catch (err) {
+    console.warn('[authService] getMyProfile network error, using offline cache:', err);
+  }
+  const cached = await readJSON<UserProfile | null>(KEY_CACHED_PROFILE, null);
+  return cached && cached.id === id ? cached : null;
 }
 
 export async function updateMyProfile(patch: ProfilePatch): Promise<UserProfile> {
   const id = await getCurrentUserId();
   if (!id) throw new Error('Not signed in');
 
-  const current = await fetchProfile(id);
+  const current = await getMyProfile();
   const nextPartner = patch.partnerAvatar ?? current?.partnerAvatar;
   const nextFriend = patch.friendAvatar ?? current?.friendAvatar;
   if (nextPartner && nextFriend) {
@@ -283,6 +325,7 @@ export async function updateMyProfile(patch: ProfilePatch): Promise<UserProfile>
   const rowPatch = toRowPatch(patch);
   const sb = getSupabase();
   if (Object.keys(rowPatch).length === 0 && current) return current;
+  const token = await readJSON<string | null>(KEY_PUSH_TOKEN, null);
   const { data, error } = await sb.from('profiles').update(rowPatch).eq('id', id).select(PROFILE_COLUMNS).maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) {
@@ -293,22 +336,32 @@ export async function updateMyProfile(patch: ProfilePatch): Promise<UserProfile>
       .select(PROFILE_COLUMNS)
       .single();
     if (insertErr) throw new Error(insertErr.message);
-    return mapProfileRow(created as unknown as ProfileRow);
+    const createdProfile = mapProfileRow(created as unknown as ProfileRow, token);
+    void writeJSON(KEY_CACHED_PROFILE, createdProfile);
+    return createdProfile;
   }
-  const token = await readJSON<string | null>(KEY_PUSH_TOKEN, null);
-  return mapProfileRow(data as unknown as ProfileRow, token);
+  const updatedProfile = mapProfileRow(data as unknown as ProfileRow, token);
+  void writeJSON(KEY_CACHED_PROFILE, updatedProfile);
+  return updatedProfile;
 }
 
-/** Persist the device's Expo push token on the user's profile (used by `send-buzz-push`). */
-export async function savePushToken(token: string | null): Promise<void> {
+/** Persist the device's Expo push token on the user's profile (used by `send-buzz-push`). Returns true if synced. */
+export async function savePushToken(token: string | null): Promise<boolean> {
+  if (!isSupabaseConfigured()) {
+    if (token) await writeJSON(KEY_PUSH_TOKEN, token);
+    else await removeKey(KEY_PUSH_TOKEN);
+    return true;
+  }
+  const id = await getCurrentUserId();
+  if (!id) return false;
+  const { error } = await getSupabase().from('profiles').update({ push_token: token }).eq('id', id);
+  if (error) {
+    console.warn('[authService] savePushToken failed:', error.message);
+    return false;
+  }
   if (token) await writeJSON(KEY_PUSH_TOKEN, token);
   else await removeKey(KEY_PUSH_TOKEN);
-
-  if (!isSupabaseConfigured()) return;
-  const id = await getCurrentUserId();
-  if (!id) return;
-  const { error } = await getSupabase().from('profiles').update({ push_token: token }).eq('id', id);
-  if (error) console.warn('[authService] savePushToken failed:', error.message);
+  return true;
 }
 
 export async function getSavedPushToken(): Promise<string | null> {

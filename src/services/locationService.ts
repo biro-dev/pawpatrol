@@ -21,6 +21,11 @@ import { getCurrentUserId } from './authService';
 import { fetchGroupMembers } from './groupService';
 import { submitMutation } from './offlineQueueService';
 import { classifyMovement, smoothSpeed } from '../utils/movement';
+import {
+  buildGoogleMapsDirectionsUrl,
+  formatDistance as formatDistanceUtil,
+  haversineDistanceMeters,
+} from '../utils/geo';
 import { FloatingAvatarBridge } from '../native/FloatingAvatarBridge';
 
 export { classifyMovement };
@@ -42,6 +47,8 @@ const GEOFENCE_DEBOUNCE_MS = 60_000;
 
 const KEY_TARGETS = 'location.targets';
 const KEY_GEOFENCE_META = 'location.geofenceMeta';
+const KEY_GEOFENCE_RECENT = 'location.geofenceRecent';
+const SPEED_WINDOW_MS = 30_000;
 
 export interface TrackingTarget {
   groupId: string;
@@ -60,12 +67,7 @@ export interface LocationSample {
 // Pure helpers (exported for tests)
 // -----------------------------------------------------------------------------
 export function haversineMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
-  const R = 6_371_000;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(bLat - aLat);
-  const dLng = toRad(bLng - aLng);
-  const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+  return haversineDistanceMeters({ lat: aLat, lng: aLng }, { lat: bLat, lng: bLng });
 }
 
 /** Throttle rule: distance >= 15 m OR interval >= 15 s since the previous publish. */
@@ -91,16 +93,12 @@ export function checkProximityCrossing(
 }
 
 export function formatDistance(meters: number, unit: 'km' | 'mi' = 'km'): string {
-  if (unit === 'mi') {
-    const miles = meters / 1609.344;
-    return miles < 0.1 ? `${Math.round(meters * 3.28084)} ft` : `${miles.toFixed(miles < 10 ? 1 : 0)} mi`;
-  }
-  return meters < 1000 ? `${Math.round(meters)} m` : `${(meters / 1000).toFixed(meters < 10_000 ? 1 : 0)} km`;
+  return formatDistanceUtil(meters, unit);
 }
 
 /** Google Maps turn-by-turn directions URL (open with `Linking.openURL`). */
-export function buildDirectionsUrl(destLat: number, destLng: number, mode: 'driving' | 'walking' | 'transit' = 'driving'): string {
-  return `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=${mode}`;
+export function buildDirectionsUrl(destLat: number, destLng: number): string {
+  return buildGoogleMapsDirectionsUrl(destLat, destLng);
 }
 
 // -----------------------------------------------------------------------------
@@ -138,7 +136,9 @@ const mapLocation = (r: LocationRow): LocationSnapshot => ({
 // -----------------------------------------------------------------------------
 let lastPublished: LocationSample | null = null;
 let lastKnown: LocationSample | null = null;
-const recentSpeeds: number[] = [];
+let publishInFlight = false;
+const recentSpeeds: Array<{ speedMps: number; timestamp: number }> = [];
+let geofenceSyncChain: Promise<number> = Promise.resolve(0);
 const myLocationEmitter = createEmitter<LocationSample>();
 const placeEventEmitter = createEmitter<PlaceEvent>();
 
@@ -186,6 +186,13 @@ export async function getTrackingTargets(): Promise<TrackingTarget[]> {
 // -----------------------------------------------------------------------------
 // Publishing
 // -----------------------------------------------------------------------------
+function pruneRecentSpeeds(nowMs: number): number[] {
+  while (recentSpeeds.length > 0 && nowMs - recentSpeeds[0].timestamp > SPEED_WINDOW_MS) {
+    recentSpeeds.shift();
+  }
+  return recentSpeeds.map((s) => s.speedMps);
+}
+
 /** Publish a sample to the given groups (queued automatically while offline). */
 export async function publishLocation(groupIds: string[], sample: LocationSample): Promise<LocationSnapshot[]> {
   const userId = await getCurrentUserId();
@@ -194,8 +201,9 @@ export async function publishLocation(groupIds: string[], sample: LocationSample
     getBatterySnapshot(),
     FloatingAvatarBridge.getDeviceActivity(),
   ]);
+  const validSpeeds = pruneRecentSpeeds(sample.timestamp);
   const smoothedSpeed =
-    recentSpeeds.length > 0 ? smoothSpeed(recentSpeeds) : sample.speedMps;
+    validSpeeds.length > 0 ? smoothSpeed(validSpeeds) : sample.speedMps;
   const movementState = classifyMovement(smoothedSpeed, {
     accuracy: sample.accuracy,
     deviceActivity,
@@ -221,17 +229,32 @@ export async function publishLocation(groupIds: string[], sample: LocationSample
 /** Apply throttling and publish to all current targets. Used by foreground + background paths. */
 export async function handleLocationFix(sample: LocationSample, force = false): Promise<boolean> {
   lastKnown = sample;
+  pruneRecentSpeeds(sample.timestamp);
   if (sample.speedMps != null && Number.isFinite(sample.speedMps) && sample.speedMps >= 0 && sample.accuracy <= 45) {
-    recentSpeeds.push(sample.speedMps);
+    recentSpeeds.push({ speedMps: sample.speedMps, timestamp: sample.timestamp });
     if (recentSpeeds.length > 4) recentSpeeds.shift();
   }
   myLocationEmitter.emit(sample);
+  if (publishInFlight) return false;
   if (!force && !shouldPublishLocation(lastPublished, sample)) return false;
-  const targets = await getTrackingTargets();
-  if (targets.length === 0) return false;
+  publishInFlight = true;
+  const prevPublished = lastPublished;
   lastPublished = sample;
-  await publishLocation(targets.map((t) => t.groupId), sample);
-  return true;
+  try {
+    const targets = await getTrackingTargets();
+    if (targets.length === 0) {
+      lastPublished = prevPublished;
+      return false;
+    }
+    await publishLocation(targets.map((t) => t.groupId), sample);
+    return true;
+  } catch (err) {
+    lastPublished = prevPublished;
+    console.warn('[locationService] handleLocationFix failed:', err);
+    return false;
+  } finally {
+    publishInFlight = false;
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -278,8 +301,15 @@ export async function startForegroundTracking(): Promise<() => void> {
   );
 
   const heartbeat = setInterval(() => {
-    if (lastKnown && (!lastPublished || Date.now() - lastPublished.timestamp >= MIN_INTERVAL_MS)) {
-      void handleLocationFix({ ...lastKnown, timestamp: Date.now() }, true);
+    const now = Date.now();
+    if (lastKnown && (!lastPublished || now - lastPublished.timestamp >= MIN_INTERVAL_MS)) {
+      // Zero speed on stationary heartbeat so stale driving/walking speeds never stick indoors
+      const stationarySample: LocationSample = {
+        ...lastKnown,
+        speedMps: now - lastKnown.timestamp >= MIN_INTERVAL_MS ? 0 : lastKnown.speedMps,
+        timestamp: now,
+      };
+      void handleLocationFix(stationarySample, true);
     }
   }, MIN_INTERVAL_MS);
 
@@ -293,13 +323,17 @@ export async function startForegroundTracking(): Promise<() => void> {
 // Background tracking (expo-task-manager) — tasks MUST be defined at module scope
 // -----------------------------------------------------------------------------
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK_NAME, async ({ data, error }) => {
-  if (error) {
-    console.warn('[locationService] background task error', error.message);
-    return;
+  try {
+    if (error) {
+      console.warn('[locationService] background task error', error.message);
+      return;
+    }
+    const locations = data?.locations;
+    if (!locations || locations.length === 0) return;
+    await handleLocationFix(toSample(locations[locations.length - 1]));
+  } catch (err) {
+    console.warn('[locationService] background task exception:', err);
   }
-  const locations = data?.locations;
-  if (!locations || locations.length === 0) return;
-  await handleLocationFix(toSample(locations[locations.length - 1]));
 });
 
 export async function startBackgroundTracking(): Promise<boolean> {
@@ -308,8 +342,9 @@ export async function startBackgroundTracking(): Promise<boolean> {
   if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME)) return true;
   await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
     accuracy: Location.Accuracy.Balanced,
-    distanceInterval: MIN_DISTANCE_METERS,
-    timeInterval: MIN_INTERVAL_MS,
+    // distanceInterval: 0 allows periodic stationary updates (sleeping/gaming/battery) in background
+    distanceInterval: 0,
+    timeInterval: 60_000,
     pausesUpdatesAutomatically: false,
     showsBackgroundLocationIndicator: true,
     foregroundService: {
@@ -342,64 +377,83 @@ const recentGeofenceEvents = new Map<string, number>();
 TaskManager.defineTask<{ eventType: Location.GeofencingEventType; region: Location.LocationRegion }>(
   GEOFENCE_TASK_NAME,
   async ({ data, error }) => {
-    if (error || !data) return;
-    const placeId = data.region.identifier;
-    if (!placeId) return;
-    const eventType: PlaceEvent['eventType'] = data.eventType === Location.GeofencingEventType.Enter ? 'enter' : 'exit';
+    try {
+      if (error || !data) return;
+      const placeId = data.region.identifier;
+      if (!placeId) return;
+      const eventType: PlaceEvent['eventType'] = data.eventType === Location.GeofencingEventType.Enter ? 'enter' : 'exit';
 
-    const dedupeKey = `${placeId}:${eventType}`;
-    const nowMs = Date.now();
-    if (nowMs - (recentGeofenceEvents.get(dedupeKey) ?? 0) < GEOFENCE_DEBOUNCE_MS) return;
-    recentGeofenceEvents.set(dedupeKey, nowMs);
+      const dedupeKey = `${placeId}:${eventType}`;
+      const nowMs = Date.now();
+      const persistedRecent = await readJSON<Record<string, number>>(KEY_GEOFENCE_RECENT, {});
+      const lastFired = Math.max(recentGeofenceEvents.get(dedupeKey) ?? 0, persistedRecent[dedupeKey] ?? 0);
+      if (nowMs - lastFired < GEOFENCE_DEBOUNCE_MS) return;
 
-    const [meta, userId] = await Promise.all([readJSON<GeofenceMeta>(KEY_GEOFENCE_META, {}), getCurrentUserId()]);
-    const info = meta[placeId];
-    if (!info || !userId) return;
+      const [meta, userId, targets] = await Promise.all([
+        readJSON<GeofenceMeta>(KEY_GEOFENCE_META, {}),
+        getCurrentUserId(),
+        getTrackingTargets(),
+      ]);
+      const info = meta[placeId];
+      if (!info || !userId) return;
+      // Privacy guard: never upload place arrival/departure if sharing is paused for this group
+      if (!targets.some((t) => t.groupId === info.groupId)) return;
 
-    const event: PlaceEvent = {
-      id: generateId(),
-      placeId,
-      groupId: info.groupId,
-      userId,
-      eventType,
-      createdAt: new Date().toISOString(),
-    };
-    placeEventEmitter.emit(event);
-    await submitMutation('place_event', event);
+      recentGeofenceEvents.set(dedupeKey, nowMs);
+      persistedRecent[dedupeKey] = nowMs;
+      await writeJSON(KEY_GEOFENCE_RECENT, persistedRecent);
+
+      const event: PlaceEvent = {
+        id: generateId(),
+        placeId,
+        groupId: info.groupId,
+        userId,
+        eventType,
+        createdAt: new Date().toISOString(),
+      };
+      placeEventEmitter.emit(event);
+      await submitMutation('place_event', event);
+    } catch (err) {
+      console.warn('[locationService] geofence task exception:', err);
+    }
   },
 );
 
 /**
  * Replace the registered geofences with the given places (only those with alerts enabled; max 100).
- * Needs background location permission. Pass `[]` to clear.
+ * Needs background location permission. Serialized to prevent stop/start races. Pass `[]` to clear.
  */
-export async function registerGeofences(places: SavedPlace[]): Promise<number> {
-  const active = places.filter((p) => p.alertsEnabled).slice(0, MAX_GEOFENCES);
-  if (await Location.hasStartedGeofencingAsync(GEOFENCE_TASK_NAME).catch(() => false)) {
-    await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME);
-  }
-  const meta: GeofenceMeta = {};
-  active.forEach((p) => {
-    meta[p.id] = { groupId: p.groupId, name: p.name };
-  });
-  await writeJSON(KEY_GEOFENCE_META, meta);
-  if (active.length === 0) return 0;
+export function registerGeofences(places: SavedPlace[]): Promise<number> {
+  const run = async (): Promise<number> => {
+    const active = places.filter((p) => p.alertsEnabled).slice(0, MAX_GEOFENCES);
+    if (await Location.hasStartedGeofencingAsync(GEOFENCE_TASK_NAME).catch(() => false)) {
+      await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME);
+    }
+    const meta: GeofenceMeta = {};
+    active.forEach((p) => {
+      meta[p.id] = { groupId: p.groupId, name: p.name };
+    });
+    await writeJSON(KEY_GEOFENCE_META, meta);
+    if (active.length === 0) return 0;
 
-  const perms = await getLocationPermissions();
-  if (!perms.foreground || !perms.background) return 0;
+    const perms = await getLocationPermissions();
+    if (!perms.foreground || !perms.background) return 0;
 
-  await Location.startGeofencingAsync(
-    GEOFENCE_TASK_NAME,
-    active.map((p) => ({
-      identifier: p.id,
-      latitude: p.lat,
-      longitude: p.lng,
-      radius: Math.max(50, Math.min(500, p.radiusMeters)),
-      notifyOnEnter: true,
-      notifyOnExit: true,
-    })),
-  );
-  return active.length;
+    await Location.startGeofencingAsync(
+      GEOFENCE_TASK_NAME,
+      active.map((p) => ({
+        identifier: p.id,
+        latitude: p.lat,
+        longitude: p.lng,
+        radius: Math.max(50, Math.min(500, p.radiusMeters)),
+        notifyOnEnter: true,
+        notifyOnExit: true,
+      })),
+    );
+    return active.length;
+  };
+  geofenceSyncChain = geofenceSyncChain.then(run, run);
+  return geofenceSyncChain;
 }
 
 export async function unregisterGeofences(): Promise<void> {
@@ -436,21 +490,31 @@ export function subscribeToGroupLocations(groupId: string, onChange: (locations:
   }
 
   const byUser = new Map<string, LocationSnapshot>();
+  const realtimeTouched = new Set<string>();
   const flush = () => onChange(Array.from(byUser.values()));
   let active = true;
 
   fetchGroupLocations(groupId)
     .then((rows) => {
       if (!active) return;
-      rows.forEach((r) => byUser.set(r.userId, r));
+      rows.forEach((r) => {
+        if (realtimeTouched.has(r.userId)) return;
+        const existing = byUser.get(r.userId);
+        if (existing && Date.parse(existing.updatedAt) >= Date.parse(r.updatedAt)) return;
+        byUser.set(r.userId, r);
+      });
       flush();
     })
     .catch((e) => console.warn('[locationService] initial fetch failed', e));
 
   const unsubscribe = subscribeToTable<LocationRow>('locations', `group_id=eq.${groupId}`, (change) => {
     if (change.eventType === 'DELETE') {
-      if (change.old.user_id) byUser.delete(change.old.user_id);
+      if (change.old.user_id) {
+        realtimeTouched.add(change.old.user_id);
+        byUser.delete(change.old.user_id);
+      }
     } else {
+      realtimeTouched.add(change.new.user_id);
       byUser.set(change.new.user_id, mapLocation(change.new));
     }
     flush();

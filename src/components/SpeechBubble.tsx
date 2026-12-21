@@ -17,6 +17,7 @@ export interface SpeechBubbleProps {
   reason?: SpeechBubbleMessage['reason'];
   groupType?: GroupType;
   compact?: boolean;
+  animated?: boolean;
   onPress?: () => void;
   style?: ViewStyle;
 }
@@ -50,13 +51,14 @@ function getReasonColors(
   }
 }
 
-export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
+export const SpeechBubble: React.FC<SpeechBubbleProps> = React.memo(({
   message,
   text,
   emoji,
   reason,
   groupType = 'partner',
   compact = false,
+  animated = true,
   onPress,
   style,
 }) => {
@@ -64,10 +66,14 @@ export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
   const displayEmoji = message?.emoji ?? emoji;
   const displayReason = message?.reason ?? reason ?? 'status';
 
-  const popAnim = useRef(new Animated.Value(0)).current;
+  const popAnim = useRef(new Animated.Value(animated ? 0 : 1)).current;
 
   useEffect(() => {
     if (!displayText) return;
+    if (!animated) {
+      popAnim.setValue(1);
+      return;
+    }
     popAnim.setValue(0);
     Animated.spring(popAnim, {
       toValue: 1,
@@ -75,7 +81,7 @@ export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
       tension: 160,
       useNativeDriver: true,
     }).start();
-  }, [displayText, popAnim]);
+  }, [displayText, animated, popAnim]);
 
   if (!displayText) {
     return null;
@@ -92,17 +98,8 @@ export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
     outputRange: [8, 0],
   });
 
-  const bubbleInner = (
-    <Animated.View
-      style={[
-        styles.container,
-        {
-          opacity: popAnim,
-          transform: [{ scale }, { translateY }],
-        },
-        style,
-      ]}
-    >
+  const bubbleContent = (
+    <>
       <View
         style={[
           styles.bubble,
@@ -141,14 +138,33 @@ export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
           ]}
         />
       </View>
+    </>
+  );
+
+  const bubbleInner = animated ? (
+    <Animated.View
+      style={[
+        styles.container,
+        {
+          opacity: popAnim,
+          transform: [{ scale }, { translateY }],
+        },
+        style,
+      ]}
+    >
+      {bubbleContent}
     </Animated.View>
+  ) : (
+    <View style={[styles.container, style]}>{bubbleContent}</View>
   );
 
   if (onPress) {
     return <Pressable onPress={onPress}>{bubbleInner}</Pressable>;
   }
   return bubbleInner;
-};
+});
+
+SpeechBubble.displayName = 'SpeechBubble';
 
 const styles = StyleSheet.create({
   container: {

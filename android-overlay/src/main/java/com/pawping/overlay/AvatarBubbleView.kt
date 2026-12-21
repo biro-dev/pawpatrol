@@ -23,6 +23,7 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -168,12 +169,19 @@ class AvatarBubbleView(context: Context) : View(context) {
             }
         }
 
-    /** When true (user is dragging the pet), the chibi's legs dangle and sway playfully. */
+    /** Horizontal alignment ratio (0f = flush left, 0.5f = centered, 1f = flush right) for wide bubbles. */
+    var horizontalBias: Float = 0.5f
+
+    /** When true (user is dragging the pet), the chibi's legs dangle and thought bubble collapses cleanly. */
     var isDragging: Boolean = false
         set(value) {
             if (field != value) {
                 field = value
-                invalidate()
+                if (thoughtLayout != null && !state.isCircle) {
+                    notifyLayoutChanged()
+                } else {
+                    invalidate()
+                }
             }
         }
 
@@ -187,11 +195,12 @@ class AvatarBubbleView(context: Context) : View(context) {
     private val petUnit = dp(35f)
     private val mascotSize = dp(78f)
     private val boxPadH = dp(18f)
-    private val heartsHeadroom = dp(20f)
+    private val heartsHeadroom = dp(26f)
+    private val bubbleOuterMargin = dp(4f)
 
     /** Fixed size of the avatar box (illustrated mascot + live action props + micro-pill + hearts headroom). */
     val boxWidth: Int = ceil(mascotSize + boxPadH * 2f).toInt()
-    val boxHeight: Int = ceil(mascotSize + heartsHeadroom + dp(32f)).toInt()
+    val boxHeight: Int = ceil(mascotSize + heartsHeadroom + dp(38f)).toInt()
 
     /** Character visual center relative to the avatar box origin. */
     val avatarCenterInBoxX: Float get() = boxWidth / 2f
@@ -250,8 +259,8 @@ class AvatarBubbleView(context: Context) : View(context) {
     private val puffPath = Path()
 
     val isSpeechVisible: Boolean get() = speechLayout != null
-    val isThoughtVisible: Boolean get() = speechLayout == null && thoughtLayout != null && !state.isCircle
-    val hasActiveBubble: Boolean get() = speechLayout != null || (!state.isCircle && thoughtLayout != null)
+    val isThoughtVisible: Boolean get() = speechLayout == null && !isDragging && thoughtLayout != null && !state.isCircle
+    val hasActiveBubble: Boolean get() = speechLayout != null || isThoughtVisible
 
     // ---------------------------------------------------------------- animation state
     private var tapAnimator: ValueAnimator? = null
@@ -272,7 +281,8 @@ class AvatarBubbleView(context: Context) : View(context) {
     private var gestureAnimator: ValueAnimator? = null
     private val scheduleGestureRunnable: Runnable = object : Runnable {
         override fun run() {
-            if (isAttachedToWindow && tapElapsedMs < 0f && !isDragging && state.reaction != "sos") {
+            val allowIdle = state.isCircle || state.reaction == "idle"
+            if (isAttachedToWindow && tapElapsedMs < 0f && !isDragging && allowIdle && state.reaction != "sos") {
                 playRandomIdleGesture()
             }
             postDelayed(this, 3500L + Random.nextLong(3000L))
@@ -311,6 +321,7 @@ class AvatarBubbleView(context: Context) : View(context) {
     private val tmpRect = RectF()
     private val tmpRect2 = RectF()
     private val tmpPath = Path()
+    private val tmpFontMetrics = Paint.FontMetrics()
 
     private val partnerAccent = 0xFFFF9EBB.toInt()
     private val circleAccentMint = 0xFF7ED9C3.toInt()
@@ -552,30 +563,33 @@ class AvatarBubbleView(context: Context) : View(context) {
     }
 
     fun desiredWidth(): Int = when {
-        speechLayout != null -> max(boxWidth, ceil(speechBoxW).toInt())
-        !state.isCircle && thoughtLayout != null -> max(boxWidth, ceil(thoughtBoxW).toInt())
+        speechLayout != null -> max(boxWidth, ceil(speechBoxW + bubbleOuterMargin * 2f).toInt())
+        isThoughtVisible -> max(boxWidth, ceil(thoughtBoxW + bubbleOuterMargin * 2f).toInt())
         else -> boxWidth
     }
 
     fun desiredHeight(): Int = when {
         speechLayout != null -> {
             val overlap = if (speechBelow) overlapBelow else overlapAbove
-            ceil(boxHeight - overlap + speechTail + speechBoxH).toInt()
+            ceil(boxHeight - overlap + speechTail + speechBoxH + bubbleOuterMargin * 2f).toInt()
         }
-        !state.isCircle && thoughtLayout != null -> {
+        isThoughtVisible -> {
             val overlap = if (speechBelow) overlapBelow else dp(12f)
-            ceil(boxHeight - overlap + thoughtDotsHeight + thoughtBoxH).toInt()
+            ceil(boxHeight - overlap + thoughtDotsHeight + thoughtBoxH + bubbleOuterMargin * 2f).toInt()
         }
         else -> boxHeight
     }
 
     /** Offset of the avatar box inside this view. */
     val boxLeftInView: Int
-        get() = when {
-            speechLayout == null && !state.isCircle && thoughtLayout != null ->
-                ((desiredWidth() - boxWidth) / 2f).roundToInt().coerceAtLeast(0)
-            dockedRight -> desiredWidth() - boxWidth
-            else -> 0
+        get() {
+            val extra = desiredWidth() - boxWidth
+            if (extra <= 0) return 0
+            return when {
+                isThoughtVisible -> (extra * horizontalBias.coerceIn(0f, 1f)).roundToInt()
+                dockedRight -> extra
+                else -> 0
+            }
         }
     val boxTopInView: Int get() = if (hasActiveBubble && !speechBelow) desiredHeight() - boxHeight else 0
 
@@ -865,8 +879,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         val useHappySprite = tapElapsedMs >= 0f ||
             state.reaction == "tap_happy" ||
             state.reaction == "buzzed" ||
-            activeGesture == IdleGesture.HAPPY_HOP ||
-            activeGesture == IdleGesture.WAVE_PAW
+            (allowIdleGesture && (activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WAVE_PAW))
         val sprite = loadMascotBitmap(state.animal, useHappySprite)
 
         canvas.save()
@@ -885,15 +898,18 @@ class AvatarBubbleView(context: Context) : View(context) {
                     val cr = dp(8.5f)
                     val bxBadge = halfS * 0.62f
                     val byBadge = -halfS * 0.62f
+                    val badgeLabel = if (count > 9) "9+" else count.toString()
                     canvas.drawCircle(bxBadge, byBadge, cr, fill(Color.WHITE))
                     canvas.drawCircle(bxBadge, byBadge, cr, stroke(ringColor(), dp(1.5f)))
-                    drawCenteredText(canvas, count.toString(), bxBadge, byBadge, sp(9f), 0xFF2B6F5F.toInt())
+                    drawCenteredText(canvas, badgeLabel, bxBadge, byBadge, sp(8.5f), 0xFF2B6F5F.toInt())
                 }
             }
         } else {
             drawFullBodyChibi(canvas, u, headTilt, earBob, tailWag)
         }
-        drawIdleSparkle(canvas, u)
+        if (allowIdleGesture) {
+            drawIdleSparkle(canvas, u)
+        }
         canvas.restore()
 
         // Partner-only live action foreground props (glowing phone, mini bicycle, crawling paws, game controller, cozy tea)
@@ -902,7 +918,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
 
         // Compact battery + mood micro-pill tucked cleanly below the mascot & props
-        drawMicroPill(canvas, cx, baseY + dp(16f))
+        drawMicroPill(canvas, cx, baseY + dp(20f))
 
         if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, u)
         if (speechLayout != null) {
@@ -915,8 +931,8 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     @Suppress("DiscouragedApi")
     private fun loadMascotBitmap(animal: String, happy: Boolean): Bitmap? {
-        val safeAnimal = when (animal.lowercase()) {
-            "bunny", "cat", "shiba", "bear", "duck", "frog", "fox", "panda", "cow", "dragon" -> animal.lowercase()
+        val safeAnimal = when (animal.lowercase(Locale.ROOT)) {
+            "bunny", "cat", "shiba", "bear", "duck", "frog", "fox", "panda", "cow", "dragon" -> animal.lowercase(Locale.ROOT)
             else -> "bunny"
         }
         val pose = if (happy) "happy" else "idle"
@@ -1001,8 +1017,8 @@ class AvatarBubbleView(context: Context) : View(context) {
     }
 
     private fun batteryColor(level: Int): Int = when {
-        level > 50 -> 0xFF4CC38A.toInt()
-        level >= 20 -> 0xFFF5B841.toInt()
+        level > 20 -> 0xFF4CC38A.toInt()
+        level > 10 -> 0xFFF5B841.toInt()
         else -> sosRed
     }
 
@@ -1027,6 +1043,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         "frog" -> Palette(0xFFA8DE8E.toInt(), 0xFFFFFFFF.toInt(), 0xFFE0F6D4.toInt(), 0xFF69AE53.toInt())
         "fox" -> Palette(0xFFFF9D5C.toInt(), 0xFFFFF7EF.toInt(), 0xFFFFF7EF.toInt(), 0xFF5E4134.toInt())
         "panda" -> Palette(0xFFFFFFFF.toInt(), 0xFF3D3A45.toInt(), 0xFFFFFFFF.toInt(), 0xFF3D3A45.toInt())
+        "cow" -> Palette(0xFFFDFBFA.toInt(), 0xFFFFC8D6.toInt(), 0xFFFFDFE8.toInt(), 0xFF44485E.toInt())
+        "dragon" -> Palette(0xFF7CE09B.toInt(), 0xFFD4F8B0.toInt(), 0xFFE8FCE0.toInt(), 0xFF3A9159.toInt())
         else -> Palette(0xFFFFFDFB.toInt(), 0xFFFFC2D4.toInt(), 0xFFFFF4F7.toInt(), 0xFFD9C3BE.toInt()) // bunny
     }
 
@@ -1877,8 +1895,8 @@ class AvatarBubbleView(context: Context) : View(context) {
 
             "driving" -> {
                 // Cute pastel mini bicycle underneath the pet with continuously spinning spoked wheels!
-                val wheelR = dp(10.5f)
-                val wheelY = baseY - dp(1f)
+                val wheelR = dp(10.0f)
+                val wheelY = baseY - dp(3.5f)
                 val backWheelX = cx - dp(18f)
                 val frontWheelX = cx + dp(18f)
                 val frameColor = 0xFF6BBBF7.toInt()
@@ -2100,12 +2118,13 @@ class AvatarBubbleView(context: Context) : View(context) {
         textPaint.textSize = size
         textPaint.color = color
         textPaint.alpha = 255
-        val fm = textPaint.fontMetrics
-        canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, textPaint)
+        textPaint.getFontMetrics(tmpFontMetrics)
+        canvas.drawText(text, x, y - (tmpFontMetrics.ascent + tmpFontMetrics.descent) / 2f, textPaint)
     }
 
     private fun drawSleepyZ(canvas: Canvas, cx: Float, cy: Float, u: Float) {
-        for ((i, phase) in floatArrayOf(0f, 0.5f).withIndex()) {
+        for (i in 0..1) {
+            val phase = if (i == 0) 0f else 0.5f
             val p = (loopT + phase) % 1f
             textPaint.textSize = sp(if (i == 0) 11f else 9f)
             textPaint.color = 0xFF8F86C9.toInt()
@@ -2117,8 +2136,8 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private fun drawHearts(canvas: Canvas, cx: Float, cy: Float, u: Float) {
         if (tapElapsedMs < 0f || hearts.isEmpty()) return
-        val startY = cy - u * 0.85f
-        val rise = dp(34f)
+        val startY = cy - u * 0.80f
+        val rise = dp(24f)
         for (h in hearts) {
             val p = (tapElapsedMs - h.delayMs) / HEART_LIFE_MS
             if (p <= 0f || p >= 1f) continue
@@ -2145,8 +2164,13 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private fun computeSpeechRect(out: RectF) {
         val w = desiredWidth().toFloat()
-        val left = if (dockedRight) w - speechBoxW else 0f
-        val top = if (speechBelow) boxHeight - overlapBelow + speechTail else 0f
+        val left = when {
+            speechBoxW + bubbleOuterMargin * 2f <= boxWidth ->
+                (boxLeftInView + avatarCenterInBoxX - speechBoxW / 2f).coerceIn(bubbleOuterMargin, max(bubbleOuterMargin, w - speechBoxW - bubbleOuterMargin))
+            dockedRight -> w - speechBoxW - bubbleOuterMargin
+            else -> bubbleOuterMargin
+        }
+        val top = if (speechBelow) boxHeight - overlapBelow + speechTail else bubbleOuterMargin
         out.set(left, top, left + speechBoxW, top + speechBoxH)
     }
 
@@ -2205,8 +2229,8 @@ class AvatarBubbleView(context: Context) : View(context) {
     private fun computeThoughtRect(out: RectF) {
         val w = desiredWidth().toFloat()
         val avatarX = boxLeftInView + avatarCenterInBoxX
-        val left = (avatarX - thoughtBoxW / 2f).coerceIn(0f, max(0f, w - thoughtBoxW))
-        val top = if (speechBelow) boxHeight - overlapBelow + thoughtDotsHeight else 0f
+        val left = (avatarX - thoughtBoxW / 2f).coerceIn(bubbleOuterMargin, max(bubbleOuterMargin, w - thoughtBoxW - bubbleOuterMargin))
+        val top = if (speechBelow) boxHeight - overlapBelow + thoughtDotsHeight else bubbleOuterMargin
         out.set(left, top, left + thoughtBoxW, top + thoughtBoxH)
     }
 

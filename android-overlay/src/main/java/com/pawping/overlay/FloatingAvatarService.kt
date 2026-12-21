@@ -54,11 +54,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.time.OffsetDateTime
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 import kotlin.math.max
@@ -106,7 +109,7 @@ class FloatingAvatarService : Service() {
         const val EVENT_LONG_PRESS = "longPress"
         const val EVENT_DISMISSED = "dismissed"
 
-        private const val TAP_MAX_MS = 450L
+        private const val TAP_MAX_MS = 500L
         private const val LONG_PRESS_MS = 500L
         private const val NATIVE_BUZZ_COOLDOWN_MS = 4000L
         private const val POLL_INTERVAL_ACTIVE_MS = 3500L
@@ -116,29 +119,46 @@ class FloatingAvatarService : Service() {
 
         private const val PREFS = "pawping_floating_avatar"
         private const val KEY_BUZZ_CONTEXT = "buzz_context_json"
+        private const val KEY_REFRESHED_TOKENS = "native_refreshed_tokens_json"
         private const val KEY_PERSISTED_KEYS = "persisted_bubble_keys"
         private val TYPES = listOf(BubbleState.TYPE_PARTNER, BubbleState.TYPE_CIRCLE)
+        private val tokenRefreshLock = Any()
 
-        /** Thread-safe set of buzz IDs already handled by JS Realtime or native poller (prevents double-vibration). */
+        /** True while JS app is in the foreground (owns Supabase Realtime & auth token refresh). */
+        @Volatile
+        var jsForegroundActive: Boolean = false
+
+        /** Thread-safe set of buzz IDs already handled by JS Realtime, FCM push, or native poller. */
         private val seenBuzzIds: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
 
-        fun markBuzzSeen(buzzId: String) {
+        /** Atomically claims a buzz ID; returns true only on the first claim (prevents duplicate vibrations). */
+        fun claimBuzzIfUnseen(buzzId: String): Boolean {
             val clean = buzzId.trim()
-            if (clean.isEmpty()) return
+            if (clean.isEmpty()) return true
             synchronized(seenBuzzIds) {
+                if (seenBuzzIds.contains(clean)) return false
                 seenBuzzIds.add(clean)
-                while (seenBuzzIds.size > 120) {
+                while (seenBuzzIds.size > 150) {
                     val first = seenBuzzIds.firstOrNull() ?: break
                     seenBuzzIds.remove(first)
                 }
+                return true
             }
         }
 
-        private fun isBuzzAlreadySeen(buzzId: String): Boolean {
-            val clean = buzzId.trim()
-            if (clean.isEmpty()) return false
-            synchronized(seenBuzzIds) {
-                return seenBuzzIds.contains(clean)
+        fun markBuzzSeen(buzzId: String) {
+            claimBuzzIfUnseen(buzzId)
+        }
+
+        /** Returns and clears any Supabase tokens rotated natively while JS was closed/backgrounded. */
+        fun consumeRefreshedTokens(context: Context): String? {
+            synchronized(tokenRefreshLock) {
+                val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_REFRESHED_TOKENS, null)
+                if (raw != null) {
+                    prefs.edit().remove(KEY_REFRESHED_TOKENS).apply()
+                }
+                return raw
             }
         }
 
@@ -156,9 +176,9 @@ class FloatingAvatarService : Service() {
 
         val isRunning: Boolean get() = instance != null
 
-        /** Set by FloatingAvatarModule to forward overlay events (tap/longPress/dismissed) to JS. */
+        /** Set by FloatingAvatarModule to forward overlay events (tap/longPress/dismissed) to JS. Returns true if delivered. */
         @Volatile
-        var eventSink: ((type: String, bubbleType: String, bubbleId: String) -> Unit)? = null
+        var eventSink: ((type: String, bubbleType: String, bubbleId: String) -> Boolean)? = null
 
         /** Plays a custom waveform `[delay, on, off, on, ...]` (ms) at full crisp amplitude. Works without an Activity. */
         fun vibratePattern(context: Context, pattern: LongArray, urgent: Boolean = false) {
@@ -214,20 +234,28 @@ class FloatingAvatarService : Service() {
             return keys
         }
 
-        /** Persists the last known bubble state (without speech) so a sticky restart can restore it. */
+        /** Persists the last known bubble state (without speech or transient reactions) so a sticky restart can restore cleanly. */
         fun persistState(context: Context, state: BubbleState) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val key = state.effectiveKey
+            val safeReaction = when (state.reaction) {
+                "sos", "buzzed", "tap_happy" -> "idle"
+                else -> state.reaction
+            }
+            val cleanState = state.copy(reaction = safeReaction)
             val existingKeys = HashSet(prefs.getStringSet(KEY_PERSISTED_KEYS, emptySet()) ?: emptySet())
             val edit = prefs.edit()
-            if (state.visible) {
+            if (cleanState.visible) {
                 existingKeys.add(key)
-                edit.putString("${key}_state", state.toJson(includeSpeech = false))
+                edit.putString("${key}_state", cleanState.toJson(includeSpeech = false))
+            } else if (key.startsWith("circle:")) {
+                existingKeys.remove(key)
+                edit.remove("${key}_state")
+                    .remove("${key}_x")
+                    .remove("${key}_y")
+                    .remove("${key}_right")
             } else {
-                edit.putString("${key}_state", state.toJson(includeSpeech = false))
-                if (key.startsWith("circle:")) {
-                    existingKeys.remove(key)
-                }
+                edit.putString("${key}_state", cleanState.toJson(includeSpeech = false))
             }
             edit.putStringSet(KEY_PERSISTED_KEYS, existingKeys)
             edit.apply()
@@ -307,16 +335,25 @@ class FloatingAvatarService : Service() {
     private var dismissView: DismissZoneView? = null
     private var dismissAttached = false
     private var dismissAnimator: ValueAnimator? = null
+    private var lastStartId: Int = -1
+    @Volatile private var destroyed = false
+
+    // Single background executor serializes all native HTTP polling & closed-app buzz sends (zero per-tick Thread churn)
+    private val networkExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PawPingOverlayNet").apply { isDaemon = true }
+    }
 
     // Background native buzz & partner live-activity poller (ensures vibration + thought/action updates work without FCM)
     private val pollInFlight = AtomicBoolean(false)
     private var pollerScheduled = false
-    @Volatile private var buzzPollCursorIso: String = formatIsoUtc(System.currentTimeMillis() - 3000L)
+    @Volatile private var buzzCursorInitialized = false
+    @Volatile private var buzzPollCursorMs: Long = 0L
+    @Volatile private var buzzPollCursorRaw: String = ""
     @Volatile private var lastPartnerSyncElapsedMs: Long = 0L
     private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             pollerScheduled = false
-            if (holders.isEmpty()) return
+            if (destroyed || holders.isEmpty()) return
             runNativePollTick()
             scheduleNextPoll()
         }
@@ -328,9 +365,15 @@ class FloatingAvatarService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        destroyed = false
         uiContext = if (Build.VERSION.SDK_INT >= 30) {
-            val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-            createDisplayContext(display).createWindowContext(overlayWindowType(), null)
+            val dm = getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                createDisplayContext(display).createWindowContext(overlayWindowType(), null)
+            } else {
+                this
+            }
         } else {
             this
         }
@@ -339,17 +382,18 @@ class FloatingAvatarService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         if (!ensureForeground()) {
-            stopSelf()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
         instance = this
         if (intent == null) {
             restorePersistedBubbles() // sticky restart after process death
-        } else {
-            dispatch(intent)
+            return START_STICKY
         }
-        return START_STICKY
+        dispatch(intent)
+        return if (intent.action == ACTION_STOP) START_NOT_STICKY else START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -384,8 +428,10 @@ class FloatingAvatarService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         if (instance === this) instance = null
         pollerScheduled = false
+        networkExecutor.shutdownNow()
         handler.removeCallbacksAndMessages(null)
         holders.values.toList().forEach {
             it.snapAnimator?.cancel()
@@ -416,9 +462,14 @@ class FloatingAvatarService : Service() {
                 val explicitId = intent.getStringExtra(EXTRA_BUBBLE_ID)?.trim()?.takeIf { it.isNotEmpty() }
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 val duration = intent.getLongExtra(EXTRA_DURATION_MS, BubbleState.DEFAULT_SPEECH_MS)
-                val holder = (explicitId?.let { holders[it] })
-                    ?: holders[type]
-                    ?: holders.values.firstOrNull { it.type == type }
+                val holder = if (explicitId != null && explicitId.startsWith("circle:")) {
+                    // Never bleed a hidden circle's speech bubble onto a different circle's widget
+                    holders[explicitId]
+                } else {
+                    (explicitId?.let { holders[it] })
+                        ?: holders[type]
+                        ?: holders.values.firstOrNull { it.type == type }
+                }
                 if (holder == null) {
                     Log.i(TAG, "Speech for hidden '${explicitId ?: type}' bubble ignored: $text")
                 } else {
@@ -467,6 +518,7 @@ class FloatingAvatarService : Service() {
 
     private fun restorePersistedBubbles() {
         for (key in allPersistedKeys(prefs)) {
+            if (holders.containsKey(key)) continue
             val json = prefs.getString("${key}_state", null) ?: continue
             try {
                 val state = BubbleState.fromJson(json)
@@ -494,6 +546,7 @@ class FloatingAvatarService : Service() {
     }
 
     private fun stopNow() {
+        if (holders.isNotEmpty()) return
         if (instance === this) instance = null
         if (Build.VERSION.SDK_INT >= 24) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -501,7 +554,11 @@ class FloatingAvatarService : Service() {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
-        stopSelf()
+        if (lastStartId > 0) {
+            stopSelfResult(lastStartId)
+        } else {
+            stopSelf()
+        }
     }
 
     // =================================================================== foreground notification
@@ -543,7 +600,11 @@ class FloatingAvatarService : Service() {
         val stopIntent = Intent(this, FloatingAvatarService::class.java)
             .setAction(ACTION_STOP)
             .putExtra(EXTRA_FROM_NOTIFICATION, true)
-        val stopPi = PendingIntent.getService(this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or immutable)
+        val stopPi = if (Build.VERSION.SDK_INT >= 26) {
+            PendingIntent.getForegroundService(this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or immutable)
+        } else {
+            PendingIntent.getService(this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or immutable)
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(smallIcon())
             .setContentTitle("Your paw pals are floating 🐾")
@@ -623,10 +684,22 @@ class FloatingAvatarService : Service() {
 
     private fun applyLayout(h: BubbleHolder) {
         val v = h.view
-        h.params.width = v.desiredWidth()
+        val screen = screenSize()
+        val w = v.desiredWidth()
+        val extraW = max(0, w - v.boxWidth)
+        if (extraW > 0) {
+            // Keep avatar anchored at exact anchorX without WindowManager clamping causing edge jumps
+            val idealLeft = extraW / 2
+            val maxLeftBeforeLeftEdge = h.anchorX.coerceAtLeast(0)
+            val maxRightBeforeRightEdge = (screen.x - (h.anchorX + v.boxWidth)).coerceAtLeast(0)
+            val minLeftToFitRight = (extraW - maxRightBeforeRightEdge).coerceAtLeast(0)
+            val resolvedBoxLeft = idealLeft.coerceIn(minLeftToFitRight.coerceAtMost(extraW), maxLeftBeforeLeftEdge.coerceAtMost(extraW))
+            v.horizontalBias = (resolvedBoxLeft.toFloat() / extraW.toFloat()).coerceIn(0f, 1f)
+        }
+        h.params.width = w
         h.params.height = v.desiredHeight()
-        h.params.x = h.anchorX - v.boxLeftInView
-        h.params.y = h.anchorY - v.boxTopInView
+        h.params.x = (h.anchorX - v.boxLeftInView).coerceIn(0, max(0, screen.x - w))
+        h.params.y = (h.anchorY - v.boxTopInView).coerceIn(0, max(0, screen.y - h.params.height))
         if (h.attached) {
             try {
                 windowManager.updateViewLayout(v, h.params)
@@ -797,11 +870,18 @@ class FloatingAvatarService : Service() {
                 applyLayout(h)
             }
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: Animator) {
-                    h.anchorX = targetX
-                    h.anchorY = targetY
-                    applyLayout(h)
-                    savePosition(h)
+                    if (!cancelled && h.attached) {
+                        h.anchorX = targetX
+                        h.anchorY = targetY
+                        applyLayout(h)
+                        savePosition(h)
+                    }
                 }
             })
             start()
@@ -848,6 +928,11 @@ class FloatingAvatarService : Service() {
                         ignoreGesture = true
                         h.view.dismissThoughtForCurrentStatus()
                         return@setOnTouchListener true
+                    }
+                    if (!h.view.isPointOnAvatar(e.x, e.y)) {
+                        // Ignore touches in empty transparent padding beside wide bubbles
+                        ignoreGesture = true
+                        return@setOnTouchListener false
                     }
                     h.snapAnimator?.cancel()
                     downRawX = e.rawX
@@ -920,10 +1005,8 @@ class FloatingAvatarService : Service() {
     private fun onTap(h: BubbleHolder) {
         h.view.playTapAnimation(withHearts = true)
         h.view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-        val sink = eventSink
-        if (sink != null) {
-            sink.invoke(EVENT_TAP, h.type, h.key)
-        } else {
+        val deliveredToJs = eventSink?.invoke(EVENT_TAP, h.type, h.key) == true
+        if (!deliveredToJs) {
             sendClosedAppBuzz(h)
         }
     }
@@ -1009,8 +1092,9 @@ class FloatingAvatarService : Service() {
 
         lastNativeBuzzAt[h.key] = now
 
-        val worker = Thread(
-            {
+        try {
+            networkExecutor.execute {
+                if (destroyed) return@execute
                 try {
                     val buzzId = UUID.randomUUID().toString()
                     val toArray = JSONArray()
@@ -1030,8 +1114,8 @@ class FloatingAvatarService : Service() {
                         body = insertBody,
                         preferMinimal = true,
                     )
-                    if (insertCode == 401 && refreshToken.isNotEmpty()) {
-                        val refreshed = refreshSupabaseToken(supabaseUrl, anonKey, refreshToken, ctx)
+                    if (insertCode == 401 && refreshToken.isNotEmpty() && !jsForegroundActive) {
+                        val refreshed = refreshSupabaseTokenLocked(supabaseUrl, anonKey)
                         if (refreshed != null) {
                             accessToken = refreshed
                             insertCode = postJson(
@@ -1045,9 +1129,11 @@ class FloatingAvatarService : Service() {
                     }
                     if (insertCode in 200..299) {
                         markBuzzSeen(buzzId)
-                        handler.post {
-                            if (holders[h.key] === h) {
-                                showSpeechOn(h, "Buzzed! \uD83D\uDC3E", 2200L)
+                        if (!destroyed) {
+                            handler.post {
+                                if (!destroyed && holders[h.key] === h) {
+                                    showSpeechOn(h, "Buzzed! \uD83D\uDC3E", 2200L)
+                                }
                             }
                         }
                         val pushBody = JSONObject().apply {
@@ -1069,22 +1155,20 @@ class FloatingAvatarService : Service() {
                 } catch (e: Exception) {
                     Log.w(TAG, "Closed-app buzz failed for '${h.key}'", e)
                 }
-            },
-            "PawPingNativeBuzz",
-        ).apply {
-            isDaemon = true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Closed-app buzz enqueue rejected", e)
         }
-        worker.start()
     }
 
     private fun ensurePollerRunning() {
-        if (holders.isEmpty() || pollerScheduled) return
+        if (destroyed || holders.isEmpty() || pollerScheduled) return
         pollerScheduled = true
         handler.postDelayed(pollRunnable, 1500L)
     }
 
     private fun scheduleNextPoll() {
-        if (holders.isEmpty() || pollerScheduled) return
+        if (destroyed || holders.isEmpty() || pollerScheduled) return
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val interactive = if (Build.VERSION.SDK_INT >= 20) pm?.isInteractive != false else true
         val delay = if (interactive) POLL_INTERVAL_ACTIVE_MS else POLL_INTERVAL_IDLE_MS
@@ -1092,36 +1176,57 @@ class FloatingAvatarService : Service() {
         handler.postDelayed(pollRunnable, delay)
     }
 
-    private fun formatIsoUtc(epochMs: Long): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        sdf.timeZone = TimeZone.getTimeZone("UTC")
-        return sdf.format(Date(epochMs))
-    }
-
     private fun parseIsoMillis(iso: String?): Long? {
         val clean = iso?.trim() ?: return null
         if (clean.isEmpty()) return null
-        val patterns = arrayOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-        )
-        for (p in patterns) {
+        if (Build.VERSION.SDK_INT >= 26) {
             try {
-                val sdf = SimpleDateFormat(p, Locale.US)
-                sdf.timeZone = TimeZone.getTimeZone("UTC")
-                val parsed = sdf.parse(clean)
-                if (parsed != null) return parsed.time
+                return OffsetDateTime.parse(clean).toInstant().toEpochMilli()
             } catch (_: Exception) {
-                // try next pattern
+                // fall through to legacy parser
             }
         }
-        return null
+        return try {
+            // Normalize fractional seconds to exactly 3 ms digits (fixes Postgres 6-digit microsecond bug)
+            var normalized = clean.replace("+00:00", "Z").replace("+00", "Z")
+            val fracRegex = Regex("\\.(\\d+)")
+            normalized = fracRegex.replace(normalized) { m ->
+                val digits = m.groupValues[1]
+                "." + digits.padEnd(3, '0').take(3)
+            }
+            val fmt = if (normalized.contains('.')) {
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+            } else {
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            }
+            val sdf = SimpleDateFormat(fmt, Locale.US)
+            sdf.timeZone = TimeZone.getTimeZone("UTC")
+            sdf.parse(normalized)?.time
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun getJsonWithRefresh(
+        urlString: String,
+        supabaseUrl: String,
+        anonKey: String,
+        initialToken: String,
+    ): Triple<Int, String, String> {
+        var token = initialToken
+        var resp = getJson(urlString, anonKey, token)
+        if (resp.first == 401 && !jsForegroundActive) {
+            val refreshed = refreshSupabaseTokenLocked(supabaseUrl, anonKey)
+            if (refreshed != null) {
+                token = refreshed
+                resp = getJson(urlString, anonKey, token)
+            }
+        }
+        return Triple(resp.first, resp.second, token)
     }
 
     private fun runNativePollTick() {
+        if (destroyed || jsForegroundActive) return
         val raw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim()
         if (raw.isNullOrEmpty()) return
         if (!pollInFlight.compareAndSet(false, true)) return
@@ -1130,24 +1235,25 @@ class FloatingAvatarService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isInteractive = if (Build.VERSION.SDK_INT >= 20) pm?.isInteractive != false else true
 
-        val worker = Thread(
-            {
+        try {
+            networkExecutor.execute {
                 try {
-                    val ctx = JSONObject(raw)
+                    if (destroyed || jsForegroundActive) return@execute
+                    val latestRaw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim() ?: return@execute
+                    val ctx = JSONObject(latestRaw)
                     fun optClean(k: String): String =
                         if (ctx.isNull(k)) "" else ctx.optString(k, "").trim()
 
                     val supabaseUrl = optClean("supabaseUrl").trimEnd('/')
                     val anonKey = optClean("anonKey")
                     var accessToken = optClean("accessToken")
-                    val refreshToken = optClean("refreshToken")
                     val userId = optClean("userId")
                     val partnerGroupId = optClean("partnerGroupId")
                     val partnerUserId = optClean("partnerUserId")
                     val partnerName = optClean("partnerName").ifEmpty { "Partner" }
 
                     if (supabaseUrl.isEmpty() || anonKey.isEmpty() || accessToken.isEmpty() || userId.isEmpty()) {
-                        return@Thread
+                        return@execute
                     }
 
                     val groupIds = LinkedHashSet<String>()
@@ -1161,34 +1267,58 @@ class FloatingAvatarService : Service() {
                     }
                     val fallbackCircleId = optClean("circleGroupId")
                     if (fallbackCircleId.isNotEmpty()) groupIds.add(fallbackCircleId)
-                    if (groupIds.isEmpty()) return@Thread
+                    if (groupIds.isEmpty()) return@execute
 
-                    // 1. Poll incoming buzzes since cursor
                     val groupFilter = URLEncoder.encode("(${groupIds.joinToString(",")})", "UTF-8")
-                    val sinceEnc = URLEncoder.encode(buzzPollCursorIso, "UTF-8")
-                    val buzzUrl = "$supabaseUrl/rest/v1/buzzes?select=id,group_id,from_user_id,to_user_ids,pattern,message,created_at&group_id=in.$groupFilter&created_at=gt.$sinceEnc&order=created_at.asc&limit=5"
+                    val userIdEnc = URLEncoder.encode(userId, "UTF-8")
 
-                    var resp = getJson(buzzUrl, anonKey, accessToken)
-                    if (resp.first == 401 && refreshToken.isNotEmpty()) {
-                        val refreshed = refreshSupabaseToken(supabaseUrl, anonKey, refreshToken, ctx)
-                        if (refreshed != null) {
-                            accessToken = refreshed
-                            resp = getJson(buzzUrl, anonKey, accessToken)
+                    // Bootstrap cursor from Postgres server time (immune to client clock skew)
+                    if (!buzzCursorInitialized) {
+                        val seedUrl = "$supabaseUrl/rest/v1/buzzes?select=id,created_at&group_id=in.$groupFilter&from_user_id=neq.$userIdEnc&order=created_at.desc&limit=1"
+                        val seed = getJsonWithRefresh(seedUrl, supabaseUrl, anonKey, accessToken)
+                        accessToken = seed.third
+                        if (seed.first in 200..299) {
+                            val arr = if (seed.second.isNotEmpty()) JSONArray(seed.second) else JSONArray()
+                            val latestRow = arr.optJSONObject(0)
+                            val latestCreated = latestRow?.optString("created_at", "")?.trim().orEmpty()
+                            val latestId = latestRow?.optString("id", "")?.trim().orEmpty()
+                            if (latestId.isNotEmpty()) markBuzzSeen(latestId)
+                            if (latestCreated.isNotEmpty()) {
+                                buzzPollCursorRaw = latestCreated
+                                buzzPollCursorMs = parseIsoMillis(latestCreated) ?: System.currentTimeMillis()
+                            } else {
+                                val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                                    timeZone = TimeZone.getTimeZone("UTC")
+                                }
+                                buzzPollCursorMs = System.currentTimeMillis() - 15_000L
+                                buzzPollCursorRaw = sdf.format(Date(buzzPollCursorMs))
+                            }
+                            buzzCursorInitialized = true
                         }
+                        return@execute
                     }
 
-                    if (resp.first in 200..299 && resp.second.isNotEmpty()) {
+                    // 1. Poll incoming buzzes since server cursor (excluding self-sent buzzes)
+                    val sinceEnc = URLEncoder.encode(buzzPollCursorRaw, "UTF-8")
+                    val buzzUrl = "$supabaseUrl/rest/v1/buzzes?select=id,group_id,from_user_id,to_user_ids,pattern,message,created_at&group_id=in.$groupFilter&from_user_id=neq.$userIdEnc&created_at=gt.$sinceEnc&order=created_at.asc&limit=5"
+
+                    val resp = getJsonWithRefresh(buzzUrl, supabaseUrl, anonKey, accessToken)
+                    accessToken = resp.third
+
+                    if (!destroyed && !jsForegroundActive && resp.first in 200..299 && resp.second.isNotEmpty()) {
                         val arr = JSONArray(resp.second)
                         for (i in 0 until arr.length()) {
                             val row = arr.optJSONObject(i) ?: continue
                             val createdAt = row.optString("created_at", "").trim()
-                            if (createdAt.isNotEmpty() && createdAt > buzzPollCursorIso) {
-                                buzzPollCursorIso = createdAt
+                            val createdMs = parseIsoMillis(createdAt)
+                            if (createdAt.isNotEmpty() && (createdMs == null || createdMs >= buzzPollCursorMs)) {
+                                buzzPollCursorRaw = createdAt
+                                if (createdMs != null) buzzPollCursorMs = createdMs
                             }
                             val buzzId = row.optString("id", "").trim()
                             val fromId = row.optString("from_user_id", "").trim()
                             val gid = row.optString("group_id", "").trim()
-                            if (buzzId.isEmpty() || fromId == userId || isBuzzAlreadySeen(buzzId)) continue
+                            if (buzzId.isEmpty() || fromId == userId) continue
 
                             val toArr = row.optJSONArray("to_user_ids") ?: continue
                             var addressedToMe = false
@@ -1199,8 +1329,9 @@ class FloatingAvatarService : Service() {
                                 }
                             }
                             if (!addressedToMe) continue
+                            if (!claimBuzzIfUnseen(buzzId)) continue
+                            if (destroyed || jsForegroundActive) break
 
-                            markBuzzSeen(buzzId)
                             val pattern = row.optString("pattern", "short").trim()
                             val msg = if (row.isNull("message")) null else row.optString("message", "").trim().takeIf { it.isNotEmpty() }
                             val isPartner = gid == partnerGroupId
@@ -1215,8 +1346,9 @@ class FloatingAvatarService : Service() {
                             vibratePattern(applicationContext, patternForName(pattern), urgent = pattern == "sos")
                             val holderKey = if (isPartner) BubbleState.TYPE_PARTNER else "circle:$gid"
                             handler.post {
+                                if (destroyed) return@post
+                                // Never bleed a hidden circle's buzz onto another circle's bubble
                                 val target = holders[holderKey]
-                                    ?: if (isPartner) holders[BubbleState.TYPE_PARTNER] else holders.values.firstOrNull { it.type == BubbleState.TYPE_CIRCLE }
                                 if (target != null) {
                                     showSpeechOn(target, speech, 5000L)
                                 }
@@ -1226,7 +1358,8 @@ class FloatingAvatarService : Service() {
 
                     // 2. Periodically sync Partner live activity + status thought bubble when screen is on
                     val nowElapsed = SystemClock.elapsedRealtime()
-                    if (isInteractive && hasPartnerHolder && partnerGroupId.isNotEmpty() && partnerUserId.isNotEmpty() &&
+                    if (!destroyed && !jsForegroundActive && isInteractive && hasPartnerHolder &&
+                        partnerGroupId.isNotEmpty() && partnerUserId.isNotEmpty() &&
                         nowElapsed - lastPartnerSyncElapsedMs >= PARTNER_SYNC_INTERVAL_MS
                     ) {
                         lastPartnerSyncElapsedMs = nowElapsed
@@ -1237,10 +1370,10 @@ class FloatingAvatarService : Service() {
                 } finally {
                     pollInFlight.set(false)
                 }
-            },
-            "PawPingNativePoll",
-        ).apply { isDaemon = true }
-        worker.start()
+            }
+        } catch (_: Exception) {
+            pollInFlight.set(false)
+        }
     }
 
     private fun syncPartnerLiveState(
@@ -1250,11 +1383,13 @@ class FloatingAvatarService : Service() {
         partnerGroupId: String,
         partnerUserId: String,
     ) {
-        val locUrl = "$supabaseUrl/rest/v1/locations?select=movement_state,battery_level,is_charging,updated_at&group_id=eq.$partnerGroupId&user_id=eq.$partnerUserId&limit=1"
-        val statusUrl = "$supabaseUrl/rest/v1/statuses?select=preset_key,emoji,message,expires_at&group_id=eq.$partnerGroupId&user_id=eq.$partnerUserId&limit=1"
+        val pgEnc = URLEncoder.encode(partnerGroupId, "UTF-8")
+        val puEnc = URLEncoder.encode(partnerUserId, "UTF-8")
+        val locUrl = "$supabaseUrl/rest/v1/locations?select=movement_state,battery_level,is_charging,updated_at&group_id=eq.$pgEnc&user_id=eq.$puEnc&limit=1"
+        val statusUrl = "$supabaseUrl/rest/v1/statuses?select=preset_key,emoji,message,expires_at&group_id=eq.$pgEnc&user_id=eq.$puEnc&limit=1"
 
-        val locResp = getJson(locUrl, anonKey, accessToken)
-        val statusResp = getJson(statusUrl, anonKey, accessToken)
+        val locResp = getJsonWithRefresh(locUrl, supabaseUrl, anonKey, accessToken)
+        val statusResp = getJsonWithRefresh(statusUrl, supabaseUrl, anonKey, locResp.third)
         if (locResp.first !in 200..299 && statusResp.first !in 200..299) return
 
         var newBattery: Int? = null
@@ -1309,61 +1444,78 @@ class FloatingAvatarService : Service() {
             else -> null
         }
 
+        if (destroyed) return
         handler.post {
+            if (destroyed) return@post
             val partnerHolder = holders[BubbleState.TYPE_PARTNER] ?: return@post
             val cur = partnerHolder.view.state
+            val keepTransient = (cur.reaction == "sos" || cur.reaction == "buzzed") && partnerHolder.view.isSpeechVisible
             val updated = cur.copy(
                 batteryLevel = newBattery ?: cur.batteryLevel,
                 isCharging = newCharging ?: cur.isCharging,
                 moodEmoji = if (statusFetched) moodEmoji else cur.moodEmoji,
                 thoughtText = if (statusFetched) thoughtText else cur.thoughtText,
-                reaction = if (cur.reaction == "sos" || cur.reaction == "buzzed") cur.reaction else (resolvedReaction ?: cur.reaction),
+                reaction = if (keepTransient) cur.reaction else (resolvedReaction ?: cur.reaction),
             )
             if (updated != cur) {
                 persistState(this, updated)
+                partnerHolder.view.speechBelow = partnerHolder.anchorY - partnerHolder.view.estimatedSpeechHeight() < systemInsets().top
                 partnerHolder.view.applyState(updated)
             }
         }
     }
 
-    private fun refreshSupabaseToken(
+    private fun refreshSupabaseTokenLocked(
         supabaseUrl: String,
         anonKey: String,
-        refreshToken: String,
-        existingCtx: JSONObject,
     ): String? {
-        return try {
-            val body = JSONObject().put("refresh_token", refreshToken).toString()
-            val conn = (URL("$supabaseUrl/auth/v1/token?grant_type=refresh_token").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 8000
-                doOutput = true
-                setRequestProperty("apikey", anonKey)
-                setRequestProperty("Content-Type", "application/json")
+        synchronized(tokenRefreshLock) {
+            if (jsForegroundActive) return null
+            val raw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim() ?: return null
+            val ctx = try { JSONObject(raw) } catch (_: Exception) { return null }
+            val refreshToken = if (ctx.isNull("refreshToken")) "" else ctx.optString("refreshToken", "").trim()
+            if (refreshToken.isEmpty()) return null
+            return try {
+                val body = JSONObject().put("refresh_token", refreshToken).toString()
+                val conn = (URL("$supabaseUrl/auth/v1/token?grant_type=refresh_token").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("apikey", anonKey)
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                try {
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    conn.setFixedLengthStreamingMode(bytes.size)
+                    conn.outputStream.use { it.write(bytes) }
+                    val code = conn.responseCode
+                    val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    if (code !in 200..299) return null
+                    val parsed = JSONObject(respText)
+                    val newAccess = parsed.optString("access_token", "").trim()
+                    val newRefresh = parsed.optString("refresh_token", "").trim()
+                    if (newAccess.isEmpty()) return null
+                    ctx.put("accessToken", newAccess)
+                    if (newRefresh.isNotEmpty()) ctx.put("refreshToken", newRefresh)
+                    val refreshedPayload = JSONObject().apply {
+                        put("accessToken", newAccess)
+                        put("refreshToken", newRefresh.ifEmpty { refreshToken })
+                        put("refreshedAtMs", System.currentTimeMillis())
+                    }.toString()
+                    prefs.edit()
+                        .putString(KEY_BUZZ_CONTEXT, ctx.toString())
+                        .putString(KEY_REFRESHED_TOKENS, refreshedPayload)
+                        .apply()
+                    newAccess
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "JWT refresh failed", e)
+                null
             }
-            try {
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                conn.setFixedLengthStreamingMode(bytes.size)
-                conn.outputStream.use { it.write(bytes) }
-                val code = conn.responseCode
-                val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                if (code !in 200..299) return null
-                val parsed = JSONObject(respText)
-                val newAccess = parsed.optString("access_token", "").trim()
-                val newRefresh = parsed.optString("refresh_token", "").trim()
-                if (newAccess.isEmpty()) return null
-                existingCtx.put("accessToken", newAccess)
-                if (newRefresh.isNotEmpty()) existingCtx.put("refreshToken", newRefresh)
-                persistBuzzContext(applicationContext, existingCtx.toString())
-                newAccess
-            } finally {
-                conn.disconnect()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "JWT refresh failed", e)
-            null
         }
     }
 
@@ -1454,19 +1606,22 @@ class FloatingAvatarService : Service() {
     }
 
     private fun onDragStart(h: BubbleHolder) {
-        h.view.isDragging = true
-        h.view.clearSpeechNow()
+        // Measure screen offset BEFORE resizing/clearing speech or thought layout so dismiss magnet stays accurate
         val loc = IntArray(2)
         h.view.getLocationOnScreen(loc)
         h.screenOffsetX = loc[0] - h.params.x
         h.screenOffsetY = loc[1] - h.params.y
+        h.view.isDragging = true
+        h.view.clearSpeechNow()
         showDismissZone()
     }
 
     private fun onDragEnd(h: BubbleHolder, dropOnDismiss: Boolean) {
         h.view.isDragging = false
         dismissView?.isTargetActive = false
-        hideDismissZone()
+        if (holders.values.none { it.view.isDragging }) {
+            hideDismissZone()
+        }
         if (dropOnDismiss) {
             h.view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             removeBubble(h)
@@ -1590,6 +1745,12 @@ class FloatingAvatarService : Service() {
                     start()
                 }
             }
+
+        override fun onDetachedFromWindow() {
+            hoverAnimator?.cancel()
+            hoverAnimator = null
+            super.onDetachedFromWindow()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)

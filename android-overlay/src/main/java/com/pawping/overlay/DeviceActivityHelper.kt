@@ -87,19 +87,30 @@ object DeviceActivityHelper {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
                 ?: return false
             val end = System.currentTimeMillis()
-            val start = end - 120_000L
-            val events = usm.queryEvents(start, end) ?: return false
-            val event = UsageEvents.Event()
+            // Look back 45 minutes so long continuous gaming sessions stay detected
+            val start = end - 45 * 60_000L
+            val events = usm.queryEvents(start, end)
             var lastPkg: String? = null
             var lastTime = 0L
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                val isResume = event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                        event.eventType == UsageEvents.Event.ACTIVITY_RESUMED)
-                if (isResume && event.timeStamp >= lastTime && !event.packageName.isNullOrBlank()) {
-                    lastPkg = event.packageName
-                    lastTime = event.timeStamp
+            if (events != null) {
+                val event = UsageEvents.Event()
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event)
+                    val isResume = event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                            event.eventType == UsageEvents.Event.ACTIVITY_RESUMED)
+                    if (isResume && event.timeStamp >= lastTime && !event.packageName.isNullOrBlank()) {
+                        lastPkg = event.packageName
+                        lastTime = event.timeStamp
+                    }
+                }
+            }
+            // Fallback to queryUsageStats if no recent transition occurred (e.g. >45m continuous session)
+            if (lastPkg == null) {
+                val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - 3 * 3600_000L, end)
+                val mostRecent = stats?.maxByOrNull { it.lastTimeUsed }
+                if (mostRecent != null && mostRecent.lastTimeUsed > 0L) {
+                    lastPkg = mostRecent.packageName
                 }
             }
             val pkg = lastPkg ?: return false

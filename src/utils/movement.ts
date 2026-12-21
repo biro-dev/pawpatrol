@@ -199,7 +199,7 @@ export function formatSpeed(
 }
 
 /**
- * Returns true if the ISO timestamp is invalid or older than `thresholdMs` (default 10 min).
+ * Returns true if the ISO timestamp is invalid or older than `thresholdMs` (default 5 min).
  */
 export function isLocationStale(
   updatedAtIso: string,

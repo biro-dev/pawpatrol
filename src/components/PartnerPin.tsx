@@ -70,7 +70,7 @@ export function getBatteryPillColors(
   };
 }
 
-export const PartnerPin: React.FC<PartnerPinProps> = ({
+export const PartnerPin: React.FC<PartnerPinProps> = React.memo(({
   name,
   animal,
   color,
@@ -104,9 +104,30 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
           ? 'charging'
           : activity.state === 'driving'
             ? 'driving'
-            : activity.state === 'walking' || activity.state === 'running'
-              ? 'walking'
-              : 'idle');
+            : activity.state === 'running'
+              ? 'running'
+              : activity.state === 'walking'
+                ? 'walking'
+                : activity.state === 'gaming'
+                  ? 'gaming'
+                  : activity.state === 'using_phone'
+                    ? 'using_phone'
+                    : 'idle');
+
+  const topRightBadge =
+    effectiveReaction === 'sos'
+      ? { icon: '🆘', bg: cozyColors.danger, border: '#FFFFFF' }
+      : effectiveReaction === 'buzzed'
+        ? {
+            icon: '💗',
+            bg: cozyColors.partnerSoft,
+            border: cozyColors.partner,
+          }
+        : {
+            icon: activity.icon,
+            bg: activity.bg,
+            border: activity.border,
+          };
 
   const batteryColors = getBatteryPillColors(batteryLevel, isCharging);
   const roundedBattery =
@@ -119,6 +140,8 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
       onPress={onPress}
       onLongPress={onHoldOpenDashboard}
       delayLongPress={500}
+      accessibilityRole="button"
+      accessibilityLabel={`${name}, ${activity.label}`}
       style={[styles.pinContainer, style]}
     >
       {/* Optional floating speech bubble */}
@@ -128,11 +151,12 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
             message={speechBubble}
             groupType={groupType}
             compact
+            animated={false}
           />
         </View>
       )}
 
-      {/* Avatar circle with selected halo + live activity indicator badge */}
+      {/* Avatar circle with selected halo + single prioritized top-right badge */}
       <View
         style={[
           styles.avatarHolder,
@@ -153,17 +177,18 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
           reaction={effectiveReaction}
           moodEmoji={moodEmoji}
           interactive={false}
+          showReactionBadge={false}
         />
         <View
           style={[
             styles.activityBadge,
             {
-              backgroundColor: activity.bg,
-              borderColor: activity.border,
+              backgroundColor: topRightBadge.bg,
+              borderColor: topRightBadge.border,
             },
           ]}
         >
-          <Text style={styles.activityBadgeIcon}>{activity.icon}</Text>
+          <Text style={styles.activityBadgeIcon}>{topRightBadge.icon}</Text>
         </View>
       </View>
 
@@ -229,7 +254,9 @@ export const PartnerPin: React.FC<PartnerPinProps> = ({
       />
     </Pressable>
   );
-};
+});
+
+PartnerPin.displayName = 'PartnerPin';
 
 const styles = StyleSheet.create({
   pinContainer: {
@@ -292,9 +319,6 @@ const styles = StyleSheet.create({
   },
   infoPillStale: {
     opacity: 0.78,
-  },
-  movementIcon: {
-    fontSize: 11,
   },
   nameText: {
     fontSize: 11.5,

@@ -14,6 +14,7 @@ import { AnimalId, AvatarConfig } from '../types/models';
 import {
   ANIMAL_LIST,
   ANIMALS,
+  getAnimalMeta,
   PASTEL_AVATAR_COLORS,
 } from '../constants/animals';
 import {
@@ -74,13 +75,18 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const [displayName, setDisplayName] = useState(initialDisplayName);
   const [partnerAvatar, setPartnerAvatar] =
     useState<AvatarConfig>(initialPartnerAvatar);
-  const [friendAvatar, setFriendAvatar] = useState<AvatarConfig>(
-    initialFriendAvatar.animal === initialPartnerAvatar.animal
-      ? { animal: 'frog', color: ANIMALS.frog.defaultColor }
-      : initialFriendAvatar,
-  );
+  const [friendAvatar, setFriendAvatar] = useState<AvatarConfig>(() => {
+    if (initialFriendAvatar.animal !== initialPartnerAvatar.animal) {
+      return initialFriendAvatar;
+    }
+    const fallback =
+      ANIMAL_LIST.find((a) => a.id !== initialPartnerAvatar.animal)?.id ??
+      'shiba';
+    return { animal: fallback, color: getAnimalMeta(fallback).defaultColor };
+  });
   const [pickingFor, setPickingFor] = useState<'partner' | 'friends'>('partner');
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const avatarsAreDistinct = partnerAvatar.animal !== friendAvatar.animal;
@@ -127,12 +133,19 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const handleFinish = async () => {
     if (isSubmitting) return;
     setIsSubmitting(true);
+    setSubmitError(null);
     try {
       await onComplete({
         displayName: displayName.trim() || 'PawPal',
         partnerAvatar,
         friendAvatar,
       });
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Could not finish setup. Check your connection and try again.',
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -144,7 +157,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   return (
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.flex}
       >
         {/* Cozy step indicator */}
@@ -204,6 +217,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   maxLength={28}
                   style={styles.nameInput}
                   returnKeyType="done"
+                  onSubmitEditing={() => {
+                    if (displayName.trim().length > 0) setStep(1);
+                  }}
                 />
                 <Text style={styles.helperText}>
                   Shown under your cute animal pin and in speech bubbles.
@@ -245,7 +261,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   />
                   <Text style={styles.slotBadgePartner}>💕 Partner Avatar</Text>
                   <Text style={styles.slotAnimalName}>
-                    {ANIMALS[partnerAvatar.animal].name}
+                    {getAnimalMeta(partnerAvatar.animal).name}
                   </Text>
                 </Pressable>
 
@@ -271,7 +287,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   />
                   <Text style={styles.slotBadgeFriends}>✨ Friends Avatar</Text>
                   <Text style={styles.slotAnimalName}>
-                    {ANIMALS[friendAvatar.animal].name}
+                    {getAnimalMeta(friendAvatar.animal).name}
                   </Text>
                 </Pressable>
               </View>
@@ -282,13 +298,13 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 </View>
               )}
 
-              {/* 8 cute animals grid */}
+              {/* 10 cute animals grid */}
               <View style={styles.card}>
                 <Text style={styles.label}>
                   Editing:{' '}
                   {pickingFor === 'partner'
-                    ? 'Partner Avatar (Blush Ring)'
-                    : 'Friend Circle Avatar (Mint Ring)'}
+                    ? 'Partner Mascot'
+                    : 'Friend Circle Mascot'}
                 </Text>
 
                 <View style={styles.animalGrid}>
@@ -303,6 +319,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                       <Pressable
                         key={animal.id}
                         onPress={() => handleSelectAnimal(animal.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Select ${animal.name}`}
                         style={[
                           styles.animalCell,
                           isSelectedHere && {
@@ -329,7 +347,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                           interactive={false}
                         />
                         <Text style={styles.animalCellName} numberOfLines={1}>
-                          {animal.name.split(' ')[1] ?? animal.name}
+                          {animal.shortName}
                         </Text>
                         {isUsedByOther && (
                           <Text style={styles.usedTag}>
@@ -386,7 +404,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   </Text>
                 </View>
                 <Pressable
+                  disabled={permissions.locationGranted}
                   onPress={onRequestLocationPermission}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Allow location access"
                   style={[
                     styles.permBtn,
                     permissions.locationGranted && styles.permBtnGranted,
@@ -421,7 +443,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   </Text>
                 </View>
                 <Pressable
+                  disabled={permissions.notificationsGranted}
                   onPress={onRequestNotificationPermission}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Allow notification permission"
                   style={[
                     styles.permBtn,
                     permissions.notificationsGranted && styles.permBtnGranted,
@@ -457,7 +483,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   </Text>
                 </View>
                 <Pressable
+                  disabled={permissions.overlayGranted}
                   onPress={onRequestOverlayPermission}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Enable display over other apps"
                   style={[
                     styles.permBtn,
                     permissions.overlayGranted && styles.permBtnGranted,
@@ -473,6 +503,12 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   </Text>
                 </Pressable>
               </View>
+
+              {!!submitError && (
+                <View style={styles.warningPill}>
+                  <Text style={styles.warningText}>⚠️ {submitError}</Text>
+                </View>
+              )}
 
               <Text style={styles.permFootnote}>
                 You can toggle either floating avatar or pause location sharing
@@ -673,7 +709,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    justifyContent: 'space-between',
+    justifyContent: 'flex-start',
   },
   animalCell: {
     width: '23%',

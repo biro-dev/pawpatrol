@@ -24,8 +24,8 @@ export const cozyColors = {
   // Warm cocoa typography
   text: '#3D2C2E',
   textSecondary: '#7A6366',
-  textMuted: '#A99396',
-  textOnAccent: '#FFFFFF',
+  textMuted: '#786265',
+  textOnAccent: '#3D2C2E',
 
   // Borders & dividers
   border: '#F3E3DA',

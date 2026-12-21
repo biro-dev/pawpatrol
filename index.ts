@@ -11,6 +11,9 @@ import { FloatingAvatarBridge } from './src/native/FloatingAvatarBridge';
 import App from './App';
 
 setBackgroundBuzzHandler(async (payload) => {
+  if (payload.buzzId && !(await FloatingAvatarBridge.claimBuzzIfUnseen(payload.buzzId))) {
+    return;
+  }
   const bubbleId =
     payload.groupType === 'circle' && payload.groupId
       ? `circle:${payload.groupId}`
@@ -22,7 +25,10 @@ setBackgroundBuzzHandler(async (payload) => {
     bubbleId,
   );
   if (payload.vibrationMs?.length) {
-    await FloatingAvatarBridge.triggerBackgroundVibration(payload.vibrationMs);
+    await FloatingAvatarBridge.triggerBackgroundVibration(
+      payload.vibrationMs,
+      payload.pattern === 'sos',
+    );
   }
 });
 
