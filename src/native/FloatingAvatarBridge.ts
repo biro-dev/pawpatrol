@@ -18,9 +18,11 @@ export interface NativeBuzzContext {
   supabaseUrl: string;
   anonKey: string;
   accessToken: string;
+  refreshToken?: string | null;
   userId: string;
   partnerGroupId: string | null;
   partnerUserId: string | null;
+  partnerName?: string | null;
   circleGroupId: string | null;
   circleUserIds: string[];
   circles?: Array<{ groupId: string; userIds: string[] }>;
@@ -46,6 +48,7 @@ interface NativeFloatingAvatarModule extends NativeModule {
   triggerBackgroundVibration(patternMs: number[]): Promise<void>;
   stopAllBubbles(): Promise<void>;
   syncBuzzContext?(contextJson: string): Promise<void>;
+  markBuzzSeen?(buzzId: string): void;
   getDeviceActivity?(): Promise<string>;
   hasUsageStatsPermission?(): Promise<boolean>;
   requestUsageStatsPermission?(): Promise<void>;
@@ -302,6 +305,22 @@ export async function syncBuzzContext(ctx: NativeBuzzContext | null): Promise<vo
 }
 
 /**
+ * Records a buzz ID already handled by JS Realtime so the native foreground poller
+ * will never double-vibrate for the same buzz.
+ */
+export function markBuzzSeen(buzzId: string): void {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.markBuzzSeen !== 'function') {
+    return;
+  }
+  try {
+    nativeModule.markBuzzSeen(buzzId);
+  } catch {
+    // non-fatal
+  }
+}
+
+/**
  * Returns native Android device state when stationary: 'sleeping' (screen off/locked),
  * 'gaming' (if Usage Access granted and a game is in foreground), or 'using_phone'.
  */
@@ -416,6 +435,7 @@ export const FloatingAvatarBridge = {
   triggerBackgroundVibration,
   stopAllBubbles,
   syncBuzzContext,
+  markBuzzSeen,
   getDeviceActivity,
   hasUsageStatsPermission,
   requestUsageStatsPermission,

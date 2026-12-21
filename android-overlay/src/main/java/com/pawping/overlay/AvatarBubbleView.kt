@@ -26,6 +26,7 @@ import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -182,15 +183,15 @@ class AvatarBubbleView(context: Context) : View(context) {
     private fun sp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    /** Showcase mascot size (~78dp tall so cel-shading, glowing eyes & toe beans pop cleanly). */
+    /** Showcase mascot size (~78dp tall so cel-shading, glowing eyes & live props pop cleanly). */
     private val petUnit = dp(35f)
     private val mascotSize = dp(78f)
-    private val boxPadH = dp(14f)
+    private val boxPadH = dp(18f)
     private val heartsHeadroom = dp(20f)
 
-    /** Fixed size of the avatar box (illustrated mascot + micro-pill + hearts headroom). */
+    /** Fixed size of the avatar box (illustrated mascot + live action props + micro-pill + hearts headroom). */
     val boxWidth: Int = ceil(mascotSize + boxPadH * 2f).toInt()
-    val boxHeight: Int = ceil(mascotSize + heartsHeadroom + dp(26f)).toInt()
+    val boxHeight: Int = ceil(mascotSize + heartsHeadroom + dp(32f)).toInt()
 
     /** Character visual center relative to the avatar box origin. */
     val avatarCenterInBoxX: Float get() = boxWidth / 2f
@@ -228,14 +229,14 @@ class AvatarBubbleView(context: Context) : View(context) {
     // ---------------------------------------------------------------- partner cloud thought bubble
     private val thoughtTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF4A3B47.toInt()
-        textSize = sp(12f)
+        textSize = sp(11.5f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val thoughtMaxTextWidth = dp(164f).toInt()
+    private val thoughtMaxTextWidth = dp(156f).toInt()
     private val thoughtPadH = dp(14f)
-    private val thoughtPadV = dp(9f)
-    private val thoughtPuffMargin = dp(5f)
-    private val thoughtDotsHeight = dp(14f)
+    private val thoughtPadV = dp(8.5f)
+    private val thoughtCrownExtra = dp(6f)
+    private val thoughtDotsHeight = dp(13f)
 
     private var thoughtLayout: StaticLayout? = null
     private var thoughtBoxW = 0f
@@ -384,8 +385,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         var maxLine = 0f
         for (i in 0 until layout.lineCount) maxLine = max(maxLine, layout.getLineWidth(i))
         thoughtLayout = layout
-        thoughtBoxW = max(dp(64f), ceil(maxLine) + thoughtPadH * 2f + thoughtPuffMargin * 2f)
-        thoughtBoxH = layout.height + thoughtPadV * 2f + thoughtPuffMargin * 2f
+        thoughtBoxW = max(dp(72f), ceil(maxLine) + thoughtPadH * 2f)
+        thoughtBoxH = layout.height + thoughtPadV * 2f + thoughtCrownExtra
         notifyLayoutChanged()
 
         thoughtAnimator?.cancel()
@@ -569,7 +570,13 @@ class AvatarBubbleView(context: Context) : View(context) {
     }
 
     /** Offset of the avatar box inside this view. */
-    val boxLeftInView: Int get() = if (dockedRight) desiredWidth() - boxWidth else 0
+    val boxLeftInView: Int
+        get() = when {
+            speechLayout == null && !state.isCircle && thoughtLayout != null ->
+                ((desiredWidth() - boxWidth) / 2f).roundToInt().coerceAtLeast(0)
+            dockedRight -> desiredWidth() - boxWidth
+            else -> 0
+        }
     val boxTopInView: Int get() = if (hasActiveBubble && !speechBelow) desiredHeight() - boxHeight else 0
 
     fun avatarCenterInView(): PointF =
@@ -688,6 +695,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         var earBob = sin(loopT * twoPi) * 3.2f
         var tailWag = sin(loopT * twoPi * 2f) * 14f
 
+        val partnerAction = if (!state.isCircle && !isDragging && tapElapsedMs < 0f) state.reaction else null
+
         // Base breathing & reaction motion (in-place, no roaming)
         if (isDragging) {
             // Gently lifted & playfully swaying while held by the user
@@ -699,15 +708,48 @@ class AvatarBubbleView(context: Context) : View(context) {
             earBob = sin(loopT * twoPi * 2f) * 5.5f
         } else {
             when (state.reaction) {
+                "running" -> {
+                    val pace = loopT * twoPi * 3.5f
+                    val step = abs(sin(pace))
+                    offY = -dp(4.2f) * step
+                    offX = dp(1.8f) * sin(pace)
+                    rot = if (!state.isCircle) 9f + 4.5f * sin(pace) else 4.5f * sin(pace)
+                    scaleX = if (!state.isCircle) 1.07f + 0.04f * step else 1f
+                    scaleY = if (!state.isCircle) 0.92f - 0.03f * step else 1f
+                    tailWag = sin(pace) * 24f
+                }
                 "walking" -> {
-                    val step = abs(sin(loopT * twoPi * 2f))
-                    offY = -dp(3.2f) * step
-                    rot = 3.5f * sin(loopT * twoPi * 2f)
-                    tailWag = sin(loopT * twoPi * 3f) * 18f
+                    val pace = loopT * twoPi * 2.2f
+                    val step = abs(sin(pace))
+                    offY = -dp(2.6f) * step
+                    offX = dp(1.2f) * sin(pace)
+                    rot = if (!state.isCircle) 6.5f + 3.5f * sin(pace) else 3.5f * sin(pace)
+                    scaleX = if (!state.isCircle) 1.05f + 0.03f * step else 1f
+                    scaleY = if (!state.isCircle) 0.94f - 0.025f * step else 1f
+                    tailWag = sin(pace) * 18f
                 }
                 "driving" -> {
-                    offX = dp(0.9f) * sin(loopT * twoPi * 10f)
-                    offY = -dp(0.6f) * abs(sin(loopT * twoPi * 6f))
+                    val pedal = loopT * twoPi * 3f
+                    offX = dp(0.7f) * sin(pedal * 2f)
+                    offY = if (!state.isCircle) {
+                        -dp(5.5f) - dp(1.3f) * abs(sin(pedal))
+                    } else {
+                        -dp(0.6f) * abs(sin(loopT * twoPi * 6f))
+                    }
+                    rot = if (!state.isCircle) 4.2f + 1.8f * sin(pedal) else 0f
+                }
+                "using_phone" -> {
+                    val breath = sin(loopT * twoPi)
+                    scaleX = 1f + 0.02f * breath
+                    scaleY = 1f - 0.02f * breath
+                    offY = dp(0.6f) * breath
+                    headTilt = 3.5f + 1.8f * sin(loopT * twoPi * 1.5f)
+                }
+                "gaming" -> {
+                    val focus = sin(loopT * twoPi * 4f)
+                    rot = 2.8f * focus
+                    offY = -dp(1.2f) * abs(focus)
+                    headTilt = 2.5f * focus
                 }
                 "buzzed" -> {
                     rot = 6.5f * sin(loopT * twoPi * 5f)
@@ -719,11 +761,11 @@ class AvatarBubbleView(context: Context) : View(context) {
                 }
                 "sleepy" -> {
                     val breath = sin(loopT * twoPi)
-                    scaleX = 1f + 0.036f * breath
-                    scaleY = 1f - 0.032f * breath
-                    offY = dp(1.1f) * breath
-                    headTilt = 4f + 2.5f * breath
-                    tailWag = sin(loopT * twoPi) * 5f
+                    scaleX = 1f + 0.04f * breath
+                    scaleY = 1f - 0.035f * breath
+                    offY = dp(1.4f) * breath
+                    headTilt = 5f + 2.5f * breath
+                    tailWag = sin(loopT * twoPi) * 4f
                 }
                 else -> {
                     val breath = sin(loopT * twoPi)
@@ -735,8 +777,9 @@ class AvatarBubbleView(context: Context) : View(context) {
             }
         }
 
-        // Layer spontaneous idle gestures (only when seated and not tapping)
-        if (!isDragging && tapElapsedMs < 0f && activeGesture != IdleGesture.NONE) {
+        // Layer spontaneous idle gestures (only when seated/chilling and not tapping)
+        val allowIdleGesture = partnerAction == null || partnerAction == "idle"
+        if (!isDragging && tapElapsedMs < 0f && allowIdleGesture && activeGesture != IdleGesture.NONE) {
             val g = gestureT.coerceIn(0f, 1f)
             val env = sin(g * PI.toFloat())
             when (activeGesture) {
@@ -813,6 +856,11 @@ class AvatarBubbleView(context: Context) : View(context) {
             fill(0xFF3A2E39.toInt()).apply { alpha = shadowAlpha },
         )
 
+        // Partner-only live action backdrop (cozy cushion, bike breeze, crawling dust puffs)
+        if (partnerAction != null) {
+            drawPartnerActionBack(canvas, cx, cy, baseY, u, partnerAction)
+        }
+
         // Draw the illustrated kawaii mascot sprite (with safe fallback to vector chibi)
         val useHappySprite = tapElapsedMs >= 0f ||
             state.reaction == "tap_happy" ||
@@ -848,13 +896,18 @@ class AvatarBubbleView(context: Context) : View(context) {
         drawIdleSparkle(canvas, u)
         canvas.restore()
 
-        // Compact battery + mood micro-pill tucked cleanly below the mascot feet
-        drawMicroPill(canvas, cx, baseY + dp(12f))
+        // Partner-only live action foreground props (glowing phone, mini bicycle, crawling paws, game controller, cozy tea)
+        if (partnerAction != null) {
+            drawPartnerActionFront(canvas, cx + offX * 0.5f, cy + offY * 0.6f, baseY, u, partnerAction)
+        }
+
+        // Compact battery + mood micro-pill tucked cleanly below the mascot & props
+        drawMicroPill(canvas, cx, baseY + dp(16f))
 
         if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, u)
         if (speechLayout != null) {
             drawSpeech(canvas)
-        } else if (!state.isCircle && thoughtLayout != null) {
+        } else if (!state.isCircle && !isDragging && thoughtLayout != null) {
             drawThoughtBubble(canvas)
         }
         drawHearts(canvas, cx, cy, u)
@@ -1696,12 +1749,272 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
+    // ---------------------------------------------------------------- partner live action props
+
+    private fun drawPartnerActionBack(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        baseY: Float,
+        u: Float,
+        action: String,
+    ) {
+        val twoPi = (2 * PI).toFloat()
+        when (action) {
+            "idle", "sleepy" -> {
+                // Soft pastel lounging cushion underneath the pet
+                val cw = mascotSize * 0.46f
+                val ch = dp(9f)
+                val cushionFill = if (action == "sleepy") 0xFFE6E1FA.toInt() else 0xFFFFE5EE.toInt()
+                val cushionStroke = if (action == "sleepy") 0xFFB8AEE6.toInt() else 0xFFFFA8C5.toInt()
+                oval(canvas, cx, baseY - dp(1f), cw, ch, fill(cushionFill))
+                oval(canvas, cx, baseY - dp(1f), cw, ch, stroke(cushionStroke, dp(1.3f)))
+                oval(canvas, cx - cw * 0.22f, baseY - dp(3f), cw * 0.32f, ch * 0.35f, fill(0x55FFFFFF))
+            }
+
+            "walking", "running" -> {
+                // Trailing pastel dust puffs behind the crawling/scooting animal
+                val speed = if (action == "running") 3f else 1.8f
+                for (i in 0..2) {
+                    val p = (loopT * speed + i * 0.33f) % 1f
+                    val px = cx - mascotSize * 0.28f - p * dp(if (action == "running") 20f else 14f)
+                    val py = baseY - dp(4f) - p * dp(6f)
+                    val pr = dp(if (action == "running") 4.8f else 3.6f) * (1f - p * 0.55f)
+                    val alpha = ((1f - p) * 195).roundToInt().coerceIn(0, 255)
+                    canvas.drawCircle(px, py, pr, fill(0xFFF3ECE7.toInt()).apply { this.alpha = alpha })
+                    canvas.drawCircle(px, py, pr, stroke(0xFFD9C7BD.toInt(), dp(0.9f)).apply { this.alpha = alpha })
+                }
+                if (action == "running") {
+                    // Quick horizontal motion ticks
+                    val dashAlpha = (140 + 90 * abs(sin(loopT * twoPi * 3f))).roundToInt().coerceIn(0, 255)
+                    val p = stroke(0xFFFFA97A.toInt(), dp(1.6f)).apply { alpha = dashAlpha }
+                    canvas.drawLine(cx - u * 1.18f, cy - dp(4f), cx - u * 0.85f, cy - dp(4f), p)
+                    canvas.drawLine(cx - u * 1.28f, cy + dp(6f), cx - u * 0.92f, cy + dp(6f), p)
+                }
+            }
+
+            "driving" -> {
+                // Animated cool sky breeze streaks zooming past behind the cyclist
+                for (i in 0..2) {
+                    val p = (loopT * 2.4f + i * 0.33f) % 1f
+                    val ly = cy - dp(12f) + i * dp(11f)
+                    val startX = cx - mascotSize * 0.32f - p * dp(14f)
+                    val len = dp(10f + (i % 2) * 4f)
+                    val alpha = (sin(p * PI.toFloat()) * 200).roundToInt().coerceIn(0, 255)
+                    canvas.drawLine(startX, ly, startX - len, ly, stroke(0xFF8CC8F8.toInt(), dp(1.6f)).apply { this.alpha = alpha })
+                }
+            }
+        }
+    }
+
+    private fun drawPartnerActionFront(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        baseY: Float,
+        u: Float,
+        action: String,
+    ) {
+        val twoPi = (2 * PI).toFloat()
+        when (action) {
+            "using_phone" -> {
+                // Cute glowing pastel smartphone held right in front of the pet's paws
+                val bob = sin(loopT * twoPi * 1.5f) * dp(1.1f)
+                val px = cx + dp(11f)
+                val py = cy + mascotSize * 0.14f + bob
+                val pw = dp(16.5f)
+                val ph = dp(24f)
+
+                canvas.save()
+                canvas.translate(px, py)
+                canvas.rotate(-10f)
+
+                // Soft cyan screen glow halo
+                val glowAlpha = (45 + 30 * abs(sin(loopT * twoPi))).roundToInt()
+                canvas.drawCircle(0f, 0f, ph * 0.68f, fill(0xFF7FD4FF.toInt()).apply { alpha = glowAlpha })
+
+                // Phone chassis
+                tmpRect.set(-pw / 2f, -ph / 2f, pw / 2f, ph / 2f)
+                canvas.drawRoundRect(tmpRect, dp(4f), dp(4f), fill(0xFF4A3B47.toInt()))
+                canvas.drawRoundRect(tmpRect, dp(4f), dp(4f), stroke(Color.WHITE, dp(1.1f)))
+
+                // Glowing pastel screen
+                tmpRect2.set(-pw / 2f + dp(2f), -ph / 2f + dp(2.8f), pw / 2f - dp(2f), ph / 2f - dp(3.2f))
+                canvas.drawRoundRect(tmpRect2, dp(2.2f), dp(2.2f), fill(0xFFD8F3FF.toInt()))
+
+                // Animated tiny chat lines on screen
+                val scroll = (loopT * 2f) % 1f
+                val lineY1 = tmpRect2.top + dp(4f) + scroll * dp(2.5f)
+                val lineY2 = lineY1 + dp(4.5f)
+                canvas.drawLine(tmpRect2.left + dp(2f), lineY1, tmpRect2.right - dp(3f), lineY1, stroke(0xFF63B3ED.toInt(), dp(1.7f)))
+                canvas.drawLine(tmpRect2.left + dp(2f), lineY2, tmpRect2.right - dp(5f), lineY2, stroke(0xFFFF9EBB.toInt(), dp(1.7f)))
+
+                // Two cute rounded paws gripping the sides of the phone
+                val tapShift = abs(sin(loopT * twoPi * 3f)) * dp(1.4f)
+                canvas.drawCircle(-pw / 2f - dp(1f), dp(2f), dp(3.4f), fill(0xFFFFF1E6.toInt()))
+                canvas.drawCircle(-pw / 2f - dp(1f), dp(2f), dp(3.4f), stroke(inkColor, dp(1.1f)))
+                canvas.drawCircle(pw / 2f + dp(0.8f), dp(2.5f) - tapShift, dp(3.4f), fill(0xFFFFF1E6.toInt()))
+                canvas.drawCircle(pw / 2f + dp(0.8f), dp(2.5f) - tapShift, dp(3.4f), stroke(inkColor, dp(1.1f)))
+                canvas.restore()
+            }
+
+            "walking", "running" -> {
+                // Animated paddling crawling paws scooting forward along the ground
+                val speed = if (action == "running") 3.5f else 2.2f
+                val swing = sin(loopT * twoPi * speed)
+                val pawY = baseY - dp(2.5f)
+                val leftPawX = cx - dp(13f) + swing * dp(5f)
+                val leftPawY = pawY - max(0f, swing) * dp(3.2f)
+                val rightPawX = cx + dp(13f) - swing * dp(5f)
+                val rightPawY = pawY - max(0f, -swing) * dp(3.2f)
+
+                for (paw in arrayOf(floatArrayOf(leftPawX, leftPawY), floatArrayOf(rightPawX, rightPawY))) {
+                    oval(canvas, paw[0], paw[1], dp(5.2f), dp(3.6f), fill(0xFFFFF2EA.toInt()))
+                    oval(canvas, paw[0], paw[1], dp(5.2f), dp(3.6f), stroke(inkColor, dp(1.2f)))
+                    canvas.drawCircle(paw[0], paw[1] + dp(0.3f), dp(1.5f), fill(pawPadPink))
+                }
+            }
+
+            "driving" -> {
+                // Cute pastel mini bicycle underneath the pet with continuously spinning spoked wheels!
+                val wheelR = dp(10.5f)
+                val wheelY = baseY - dp(1f)
+                val backWheelX = cx - dp(18f)
+                val frontWheelX = cx + dp(18f)
+                val frameColor = 0xFF6BBBF7.toInt()
+                val frameDark = 0xFF3E7CB1.toInt()
+                val spinDeg = loopT * 360f * 3f
+
+                // Draw both spoked wheels
+                for (wx in floatArrayOf(backWheelX, frontWheelX)) {
+                    canvas.drawCircle(wx, wheelY, wheelR, fill(0xEBFFFFFF.toInt()))
+                    canvas.drawCircle(wx, wheelY, wheelR, stroke(inkColor, dp(2.3f)))
+                    canvas.drawCircle(wx, wheelY, wheelR - dp(2.2f), stroke(frameColor, dp(1.2f)))
+                    // Spinning spokes
+                    for (s in 0 until 4) {
+                        val rad = Math.toRadians((spinDeg + s * 45f).toDouble())
+                        val dx = (cos(rad) * (wheelR - dp(2.6f))).toFloat()
+                        val dy = (sin(rad) * (wheelR - dp(2.6f))).toFloat()
+                        canvas.drawLine(wx - dx, wheelY - dy, wx + dx, wheelY + dy, stroke(0xFFA0AEC0.toInt(), dp(1f)))
+                    }
+                    canvas.drawCircle(wx, wheelY, dp(2.2f), fill(frameDark))
+                }
+
+                // Mini bicycle frame connecting wheels + pedal hub + handlebars
+                val pedalX = cx - dp(1f)
+                val pedalY = wheelY + dp(0.5f)
+                val seatX = cx - dp(8f)
+                val seatY = wheelY - dp(11f)
+                val headX = cx + dp(11f)
+                val headY = wheelY - dp(13f)
+
+                tmpPath.reset()
+                tmpPath.moveTo(backWheelX, wheelY)
+                tmpPath.lineTo(pedalX, pedalY)
+                tmpPath.lineTo(headX, headY)
+                tmpPath.lineTo(frontWheelX, wheelY)
+                tmpPath.moveTo(backWheelX, wheelY)
+                tmpPath.lineTo(seatX, seatY)
+                tmpPath.lineTo(headX, headY)
+                tmpPath.moveTo(seatX, seatY)
+                tmpPath.lineTo(pedalX, pedalY)
+                canvas.drawPath(tmpPath, stroke(frameDark, dp(3.6f)))
+                canvas.drawPath(tmpPath, stroke(frameColor, dp(2.5f)))
+
+                // Handlebars curving neatly toward the animal's paws
+                val barEndX = headX - dp(4f)
+                val barEndY = headY - dp(6.5f)
+                canvas.drawLine(headX, headY, headX + dp(1.5f), headY - dp(6f), stroke(frameDark, dp(2.4f)))
+                canvas.drawLine(headX + dp(1.5f), headY - dp(6f), barEndX, barEndY, stroke(0xFFFF9EBB.toInt(), dp(2.8f)))
+
+                // Rotating pedal crank
+                val crankRad = Math.toRadians(spinDeg.toDouble())
+                val crankX = pedalX + (cos(crankRad) * dp(4.5f)).toFloat()
+                val crankY = pedalY + (sin(crankRad) * dp(4.5f)).toFloat()
+                canvas.drawLine(pedalX, pedalY, crankX, crankY, stroke(frameDark, dp(1.6f)))
+                canvas.drawCircle(crankX, crankY, dp(2f), fill(0xFFFF9EBB.toInt()))
+            }
+
+            "gaming" -> {
+                // Cute pastel lavender game controller held in front of the pet
+                val jiggle = sin(loopT * twoPi * 4f) * dp(1f)
+                val gx = cx
+                val gy = cy + mascotSize * 0.22f + jiggle
+                val gw = dp(28f)
+                val gh = dp(15f)
+
+                canvas.save()
+                canvas.translate(gx, gy)
+                canvas.rotate(3f * sin(loopT * twoPi * 4f))
+
+                // Controller handles + body
+                canvas.drawCircle(-gw * 0.36f, gh * 0.15f, dp(6.5f), fill(0xFFB8A2F8.toInt()))
+                canvas.drawCircle(gw * 0.36f, gh * 0.15f, dp(6.5f), fill(0xFFB8A2F8.toInt()))
+                tmpRect.set(-gw / 2f, -gh / 2f, gw / 2f, gh / 2f)
+                canvas.drawRoundRect(tmpRect, dp(7f), dp(7f), fill(0xFFCBB9FF.toInt()))
+                canvas.drawRoundRect(tmpRect, dp(7f), dp(7f), stroke(inkColor, dp(1.3f)))
+
+                // D-pad on left
+                canvas.drawLine(-gw * 0.26f - dp(2.8f), 0f, -gw * 0.26f + dp(2.8f), 0f, stroke(inkColor, dp(2f)))
+                canvas.drawLine(-gw * 0.26f, -dp(2.8f), -gw * 0.26f, dp(2.8f), stroke(inkColor, dp(2f)))
+
+                // Animated A/B buttons on right
+                val btnFlash = sin(loopT * twoPi * 6f) > 0f
+                canvas.drawCircle(gw * 0.22f, -dp(1.5f), dp(1.9f), fill(if (btnFlash) 0xFFFF6B9D.toInt() else 0xFFFFC1D6.toInt()))
+                canvas.drawCircle(gw * 0.32f, dp(1.5f), dp(1.9f), fill(if (!btnFlash) 0xFF6EE7B7.toInt() else 0xFFD0F4DE.toInt()))
+                canvas.restore()
+
+                // Tiny floating pixel sparkle above the gamer pet
+                val spP = (loopT * 2f) % 1f
+                val spAlpha = (sin(spP * PI.toFloat()) * 230).roundToInt().coerceIn(0, 255)
+                textPaint.textSize = sp(10f)
+                textPaint.color = 0xFF9F7AEA.toInt()
+                textPaint.alpha = spAlpha
+                canvas.drawText("✦", cx + u * 0.72f, cy - u * 0.72f - spP * dp(8f), textPaint)
+                textPaint.alpha = 255
+            }
+
+            "idle" -> {
+                // Cozy tiny pastel boba/tea cup beside the chilling pet with rising steam wisps
+                val cupX = cx + mascotSize * 0.34f
+                val cupY = baseY - dp(6f)
+                val cupW = dp(11f)
+                val cupH = dp(12.5f)
+                tmpRect.set(cupX - cupW / 2f, cupY - cupH / 2f, cupX + cupW / 2f, cupY + cupH / 2f)
+                canvas.drawRoundRect(tmpRect, dp(2.6f), dp(2.6f), fill(0xFFFFF6E5.toInt()))
+                canvas.drawRoundRect(tmpRect, dp(2.6f), dp(2.6f), stroke(inkColor, dp(1.1f)))
+                // Cup handle + warm tea rim
+                tmpRect2.set(cupX + cupW / 2f - dp(2f), cupY - dp(3f), cupX + cupW / 2f + dp(3.2f), cupY + dp(2.6f))
+                canvas.drawArc(
+                    tmpRect2,
+                    -90f,
+                    180f,
+                    false,
+                    stroke(inkColor, dp(1.2f)),
+                )
+                canvas.drawLine(cupX - cupW / 2f + dp(1.5f), cupY - cupH / 2f + dp(2.2f), cupX + cupW / 2f - dp(1.5f), cupY - cupH / 2f + dp(2.2f), stroke(0xFFFFB2C8.toInt(), dp(1.6f)))
+
+                // Gentle rising steam wisp
+                val steamP = loopT % 1f
+                val steamAlpha = (sin(steamP * PI.toFloat()) * 170).roundToInt().coerceIn(0, 255)
+                val sy = cupY - cupH / 2f - dp(2f) - steamP * dp(7f)
+                val sx = cupX + sin(steamP * twoPi) * dp(1.8f)
+                canvas.drawCircle(sx, sy, dp(1.6f), fill(Color.WHITE).apply { alpha = steamAlpha })
+                canvas.drawCircle(sx - dp(2f), sy - dp(3f), dp(1.2f), fill(Color.WHITE).apply { alpha = (steamAlpha * 0.7f).roundToInt() })
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- micro-pill below feet
 
     private fun drawMicroPill(canvas: Canvas, cx: Float, pcy: Float) {
         val emoji = state.moodEmoji ?: when (state.reaction) {
-            "driving" -> "🚗"
-            "walking" -> "👟"
+            "driving" -> "🚲"
+            "running" -> "🏃"
+            "walking" -> "🚶"
+            "using_phone" -> "📱"
+            "gaming" -> "🎮"
+            "sleepy" -> "😴"
             "sos" -> "🆘"
             "buzzed" -> "📳"
             else -> null
@@ -1891,9 +2204,56 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private fun computeThoughtRect(out: RectF) {
         val w = desiredWidth().toFloat()
-        val left = if (dockedRight) w - thoughtBoxW else 0f
+        val avatarX = boxLeftInView + avatarCenterInBoxX
+        val left = (avatarX - thoughtBoxW / 2f).coerceIn(0f, max(0f, w - thoughtBoxW))
         val top = if (speechBelow) boxHeight - overlapBelow + thoughtDotsHeight else 0f
         out.set(left, top, left + thoughtBoxW, top + thoughtBoxH)
+    }
+
+    /**
+     * Builds a smooth, clean single-contour minimalist cloud silhouette (zero jagged union seams):
+     * a soft rounded pill body topped by a gentle three-bump cloud crown.
+     */
+    private fun buildCleanCloudPath(out: Path, rect: RectF) {
+        out.reset()
+        val pad = dp(1.5f)
+        val l = rect.left + pad
+        val r = rect.right - pad
+        val b = rect.bottom - pad
+        val crownH = thoughtCrownExtra
+        val bodyT = rect.top + crownH
+        val w = max(dp(32f), r - l)
+        val bodyH = max(dp(20f), b - bodyT)
+        val corner = min(bodyH * 0.5f, dp(14f))
+
+        // Start at top-left shoulder, sweep across 3 gentle smooth cloud arches on top
+        out.moveTo(l + corner, bodyT)
+        out.cubicTo(
+            l + corner + w * 0.06f, bodyT - crownH * 0.72f,
+            l + w * 0.30f, bodyT - crownH * 0.72f,
+            l + w * 0.36f, bodyT - crownH * 0.22f,
+        )
+        out.cubicTo(
+            l + w * 0.43f, bodyT - crownH * 1.05f,
+            l + w * 0.57f, bodyT - crownH * 1.05f,
+            l + w * 0.64f, bodyT - crownH * 0.22f,
+        )
+        out.cubicTo(
+            l + w * 0.70f, bodyT - crownH * 0.72f,
+            r - corner - w * 0.06f, bodyT - crownH * 0.72f,
+            r - corner, bodyT,
+        )
+        // Smooth right capsule end
+        out.quadTo(r, bodyT, r, bodyT + corner)
+        out.lineTo(r, b - corner)
+        out.quadTo(r, b, r - corner, b)
+        // Clean flat-soft bottom edge
+        out.lineTo(l + corner, b)
+        // Smooth left capsule end
+        out.quadTo(l, b, l, b - corner)
+        out.lineTo(l, bodyT + corner)
+        out.quadTo(l, bodyT, l + corner, bodyT)
+        out.close()
     }
 
     private fun drawThoughtBubble(canvas: Canvas) {
@@ -1901,88 +2261,62 @@ class AvatarBubbleView(context: Context) : View(context) {
         if (state.isCircle || thoughtAppear <= 0.01f) return
         computeThoughtRect(thoughtRect)
 
-        val bobY = if (isDragging) 0f else sin(loopT * (2 * PI).toFloat()) * dp(1.4f)
+        val bobY = if (isDragging) 0f else sin(loopT * (2 * PI).toFloat()) * dp(1.0f)
         val avatarX = boxLeftInView + avatarCenterInBoxX
-        val inset = thoughtPuffMargin + dp(1f)
-        val innerL = thoughtRect.left + inset
-        val innerT = thoughtRect.top + inset
-        val innerR = thoughtRect.right - inset
-        val innerB = thoughtRect.bottom - inset
-        val innerW = max(dp(24f), innerR - innerL)
-        val innerH = max(dp(18f), innerB - innerT)
-        val bodyRadius = min(innerH / 2f, dp(16f))
+        buildCleanCloudPath(thoughtPath, thoughtRect)
 
-        // Build fluffy scalloped cloud path by unifying rounded body + soft circular puffs
-        thoughtPath.reset()
-        tmpRect.set(innerL, innerT, innerR, innerB)
-        thoughtPath.addRoundRect(tmpRect, bodyRadius, bodyRadius, Path.Direction.CW)
-
-        val puffR = min(dp(9.5f), innerH * 0.42f)
-        val midY = (innerT + innerB) / 2f
-        val puffs = arrayOf(
-            floatArrayOf(innerL + innerW * 0.24f, innerT + dp(1.5f), puffR * 1.05f),
-            floatArrayOf(innerL + innerW * 0.50f, innerT - dp(0.5f), puffR * 1.18f),
-            floatArrayOf(innerL + innerW * 0.76f, innerT + dp(1.5f), puffR * 1.05f),
-            floatArrayOf(innerL + innerW * 0.30f, innerB - dp(1.5f), puffR * 0.92f),
-            floatArrayOf(innerL + innerW * 0.70f, innerB - dp(1.5f), puffR * 0.92f),
-            floatArrayOf(innerL + dp(1.5f), midY, puffR * 0.95f),
-            floatArrayOf(innerR - dp(1.5f), midY, puffR * 0.95f),
-        )
-        for (p in puffs) {
-            puffPath.reset()
-            puffPath.addCircle(p[0], p[1], p[2], Path.Direction.CW)
-            thoughtPath.op(puffPath, Path.Op.UNION)
-        }
-
-        val dotX = avatarX.coerceIn(innerL + dp(12f), innerR - dp(12f))
-        val dotBigR = dp(4.0f)
-        val dotSmallR = dp(2.3f)
+        val dotX = avatarX.coerceIn(thoughtRect.left + dp(14f), thoughtRect.right - dp(14f))
+        val dotBigR = dp(3.4f)
+        val dotSmallR = dp(2.0f)
         val dotBigY: Float
         val dotSmallY: Float
         val pivotY: Float
         if (speechBelow) {
-            dotBigY = thoughtRect.top - dp(3.5f)
-            dotSmallY = thoughtRect.top - dp(10.5f)
+            dotBigY = thoughtRect.top - dp(2.5f)
+            dotSmallY = thoughtRect.top - dp(9.0f)
             pivotY = dotSmallY
         } else {
-            dotBigY = thoughtRect.bottom + dp(2.5f)
-            dotSmallY = thoughtRect.bottom + dp(9.5f)
+            dotBigY = thoughtRect.bottom + dp(3.2f)
+            dotSmallY = thoughtRect.bottom + dp(9.4f)
             pivotY = dotSmallY
         }
 
         val a = thoughtAppear.coerceIn(0f, 1f)
         val alpha = (a * 255).roundToInt()
-        val s = 0.65f + 0.35f * thoughtAppear
+        val s = 0.72f + 0.28f * thoughtAppear
+        val cleanBorder = 0xFFFFB2C8.toInt()
 
         canvas.save()
         canvas.translate(0f, bobY)
         canvas.scale(s, s, dotX, pivotY)
 
-        // Trailing circular thought dots (• o)
-        val shadowAlpha = (alpha * 0x1A) / 255
-        canvas.drawCircle(dotX, dotSmallY + dp(1f), dotSmallR, fill(0x1A000000).apply { this.alpha = shadowAlpha })
-        canvas.drawCircle(dotX, dotSmallY, dotSmallR, fill(Color.WHITE).apply { this.alpha = alpha })
-        canvas.drawCircle(dotX, dotSmallY, dotSmallR, stroke(partnerAccent, dp(1.3f)).apply { this.alpha = alpha })
+        // Delicate trailing circular thought dots (• o) centered above pet's crown
+        val shadowAlpha = (alpha * 0x16) / 255
+        canvas.drawCircle(dotX, dotSmallY + dp(0.8f), dotSmallR, fill(0x16000000).apply { this.alpha = shadowAlpha })
+        canvas.drawCircle(dotX, dotSmallY, dotSmallR, fill(0xFFFFFDFB.toInt()).apply { this.alpha = alpha })
+        canvas.drawCircle(dotX, dotSmallY, dotSmallR, stroke(cleanBorder, dp(1.1f)).apply { this.alpha = alpha })
 
-        val bigDotX = dotX + if (dockedRight) -dp(2.5f) else dp(2.5f)
-        canvas.drawCircle(bigDotX, dotBigY + dp(1f), dotBigR, fill(0x1A000000).apply { this.alpha = shadowAlpha })
-        canvas.drawCircle(bigDotX, dotBigY, dotBigR, fill(Color.WHITE).apply { this.alpha = alpha })
-        canvas.drawCircle(bigDotX, dotBigY, dotBigR, stroke(partnerAccent, dp(1.4f)).apply { this.alpha = alpha })
+        canvas.drawCircle(dotX, dotBigY + dp(0.8f), dotBigR, fill(0x16000000).apply { this.alpha = shadowAlpha })
+        canvas.drawCircle(dotX, dotBigY, dotBigR, fill(0xFFFFFDFB.toInt()).apply { this.alpha = alpha })
+        canvas.drawCircle(dotX, dotBigY, dotBigR, stroke(cleanBorder, dp(1.15f)).apply { this.alpha = alpha })
 
-        // Cloud drop shadow + creamy pastel-white fill + blush pink outline
+        // Soft drop shadow + clean creamy-white cloud fill + sleek pastel blush outline
         canvas.save()
-        canvas.translate(0f, dp(1.5f))
-        canvas.drawPath(thoughtPath, fill(0x1F000000).apply { this.alpha = (alpha * 0x1F) / 255 })
+        canvas.translate(0f, dp(1.4f))
+        canvas.drawPath(thoughtPath, fill(0x1A000000).apply { this.alpha = (alpha * 0x1A) / 255 })
         canvas.restore()
 
-        canvas.drawPath(thoughtPath, fill(0xFFFFFCF9.toInt()).apply { this.alpha = alpha })
-        canvas.drawPath(thoughtPath, stroke(partnerAccent, dp(1.55f)).apply { this.alpha = alpha })
+        canvas.drawPath(thoughtPath, fill(0xFFFFFDFB.toInt()).apply { this.alpha = alpha })
+        canvas.drawPath(thoughtPath, stroke(cleanBorder, dp(1.25f)).apply { this.alpha = alpha })
 
+        // Center text cleanly inside the cloud body (below the top crown curve)
+        val bodyTop = thoughtRect.top + thoughtCrownExtra
+        val bodyHeight = thoughtRect.bottom - bodyTop
         thoughtTextPaint.alpha = alpha
         canvas.save()
         canvas.translate(
             thoughtRect.left + (thoughtRect.width() - layout.width) / 2f,
-            thoughtRect.top + (thoughtRect.height() - layout.height) / 2f,
+            bodyTop + (bodyHeight - layout.height) / 2f,
         )
         layout.draw(canvas)
         canvas.restore()

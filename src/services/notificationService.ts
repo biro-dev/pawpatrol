@@ -5,6 +5,7 @@ import * as TaskManager from 'expo-task-manager';
 import { Platform, Vibration } from 'react-native';
 import {
   generateId,
+  getSupabase,
   isSupabaseConfigured,
   subscribeToTable,
   demoBus,
@@ -26,9 +27,9 @@ export interface BuzzPatternSpec {
 }
 
 export const BUZZ_PATTERNS: Record<BuzzPattern, BuzzPatternSpec> = {
-  short: { vibrationMs: [0, 250], label: 'Quick buzz', emoji: '🐾', cooldownMs: 10_000 },
-  double: { vibrationMs: [0, 150, 100, 150], label: 'Double tap', emoji: '👋', cooldownMs: 10_000 },
-  heartbeat: { vibrationMs: [0, 120, 100, 120, 500, 120, 100, 120], label: 'Heartbeat', emoji: '💗', cooldownMs: 10_000 },
+  short: { vibrationMs: [0, 180, 70, 220], label: 'Quick buzz', emoji: '🐾', cooldownMs: 4_000 },
+  double: { vibrationMs: [0, 160, 90, 200], label: 'Double tap', emoji: '👋', cooldownMs: 4_000 },
+  heartbeat: { vibrationMs: [0, 140, 90, 160, 420, 140, 90, 160], label: 'Heartbeat', emoji: '💗', cooldownMs: 4_000 },
   sos: {
     vibrationMs: [0, 200, 100, 200, 100, 200, 300, 600, 100, 600, 100, 600, 300, 200, 100, 200, 100, 200],
     label: 'SOS',
@@ -409,6 +410,20 @@ export function subscribeToIncomingBuzzes(
     subscribeToTable<BuzzRow>('buzzes', `group_id=eq.${gid}`, (change) => deliver(mapBuzz(change.new)), 'INSERT'),
   );
   return () => unsubs.forEach((u) => u());
+}
+
+/** Catch up any incoming buzzes created while the app was backgrounded or offline. */
+export async function fetchRecentBuzzes(groupIds: string[], sinceIso: string): Promise<BuzzEvent[]> {
+  if (!isSupabaseConfigured() || groupIds.length === 0) return [];
+  const { data, error } = await getSupabase()
+    .from('buzzes')
+    .select('id, group_id, from_user_id, to_user_ids, pattern, message, created_at')
+    .in('group_id', groupIds)
+    .gt('created_at', sinceIso)
+    .order('created_at', { ascending: true })
+    .limit(10);
+  if (error || !data) return [];
+  return (data as BuzzRow[]).map(mapBuzz);
 }
 
 /** Demo Mode helper: fake an incoming buzz from `fromUserId` so the UI/bubble reaction can be previewed. */

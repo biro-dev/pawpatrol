@@ -11,10 +11,15 @@ import { FloatingAvatarBridge } from './src/native/FloatingAvatarBridge';
 import App from './App';
 
 setBackgroundBuzzHandler(async (payload) => {
+  const bubbleId =
+    payload.groupType === 'circle' && payload.groupId
+      ? `circle:${payload.groupId}`
+      : 'partner';
   await FloatingAvatarBridge.showSpeechBubble(
     payload.groupType,
     payload.speechText,
     5000,
+    bubbleId,
   );
   if (payload.vibrationMs?.length) {
     await FloatingAvatarBridge.triggerBackgroundVibration(payload.vibrationMs);

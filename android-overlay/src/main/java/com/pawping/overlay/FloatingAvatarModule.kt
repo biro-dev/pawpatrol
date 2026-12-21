@@ -276,6 +276,13 @@ class FloatingAvatarModule(
     }
 
     @ReactMethod
+    fun markBuzzSeen(buzzId: String?) {
+        if (!buzzId.isNullOrBlank()) {
+            FloatingAvatarService.markBuzzSeen(buzzId)
+        }
+    }
+
+    @ReactMethod
     fun getDeviceActivity(promise: Promise) {
         try {
             promise.resolve(DeviceActivityHelper.getDeviceActivity(reactApplicationContext))

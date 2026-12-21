@@ -497,6 +497,7 @@ function deriveReaction(
   loc: LocationSnapshot | null | undefined,
   activeSpeech: SpeechBubbleMessage | null | undefined,
   stale = false,
+  status: UserStatus | null | undefined = null,
 ): AvatarReaction {
   if (activeSpeech?.reason === 'buzz') {
     return activeSpeech.text.includes('SOS') || activeSpeech.emoji === '🚨'
@@ -505,13 +506,16 @@ function deriveReaction(
   }
   if (!loc) return 'idle';
   if (stale || loc.movementState === 'sleeping') return 'sleepy';
-  if (loc.isCharging) return 'charging';
-  if (loc.batteryLevel <= 15) return 'low_battery';
   if (loc.movementState === 'driving') return 'driving';
-  if (loc.movementState === 'walking' || loc.movementState === 'running') {
-    return 'walking';
+  if (loc.movementState === 'running') return 'running';
+  if (loc.movementState === 'walking') return 'walking';
+  if (
+    loc.movementState === 'gaming' ||
+    ((loc.movementState === 'stationary' || loc.movementState === 'using_phone') &&
+      (status?.presetKey === 'gaming' || status?.emoji === '🎮'))
+  ) {
+    return 'gaming';
   }
-  if (loc.movementState === 'gaming') return 'gaming';
   if (loc.movementState === 'using_phone') return 'using_phone';
   return 'idle';
 }
@@ -1028,6 +1032,7 @@ export default function App() {
           (buzz) => {
             const groupType: GroupType =
               buzz.groupId === partnerGroupId ? 'partner' : 'circle';
+            FloatingAvatarBridge.markBuzzSeen(buzz.id);
             const targetBubbleId =
               groupType === 'circle' ? `circle:${buzz.groupId}` : 'partner';
             const sender =
@@ -1147,7 +1152,7 @@ export default function App() {
         color: avatarCfg?.color,
         location: loc,
         status,
-        reaction: deriveReaction(loc, activeSpeech, stale),
+        reaction: deriveReaction(loc, activeSpeech, stale, status),
         speechBubble: activeSpeech,
         distanceMeters,
         etaText:
@@ -1414,6 +1419,7 @@ export default function App() {
       try {
         const { data } = await getSupabase().auth.getSession();
         const accessToken = data.session?.access_token;
+        const refreshToken = data.session?.refresh_token ?? null;
         if (cancelled) return;
         if (!accessToken || !supabaseUrl || !anonKey) {
           void FloatingAvatarBridge.syncBuzzContext(null);
@@ -1423,9 +1429,11 @@ export default function App() {
           supabaseUrl,
           anonKey,
           accessToken,
+          refreshToken,
           userId,
           partnerGroupId,
           partnerUserId,
+          partnerName: partnerPerson?.displayName ?? null,
           circleGroupId: activeCirclePayload?.groupId ?? null,
           circleUserIds: activeCirclePayload?.userIds ?? [],
           circles: circlesPayload,
@@ -1450,6 +1458,7 @@ export default function App() {
     profile?.id,
     partnerGroup?.id,
     partnerPerson?.userId,
+    partnerPerson?.displayName,
     circleGroup?.id,
     circlesBuzzKey,
   ]);

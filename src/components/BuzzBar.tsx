@@ -91,7 +91,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
   onSelectRecipient,
   onSendBuzz,
   lastNormalBuzzAtMs = null,
-  cooldownMs = 5000,
+  cooldownMs = 4000,
   disabled = false,
 }) => {
   const accent = getGroupAccent(groupType);
@@ -100,6 +100,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
   const [isHoldingSos, setIsHoldingSos] = useState(false);
   const [sosHint, setSosHint] = useState<string | null>(null);
   const [justSentLabel, setJustSentLabel] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const sosProgressAnim = useRef(new Animated.Value(0)).current;
   const sosTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,29 +168,40 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
     return targetName;
   };
 
-  const fireBuzz = (pattern: BuzzPattern) => {
+  const fireBuzz = async (pattern: BuzzPattern) => {
     const target = resolveTarget();
+    setSendError(null);
     try {
-      void Haptics.notificationAsync(
+      await onSendBuzz(pattern, target);
+      try {
+        void Haptics.notificationAsync(
+          pattern === 'sos'
+            ? Haptics.NotificationFeedbackType.Warning
+            : Haptics.NotificationFeedbackType.Success,
+        );
+      } catch {
+        // Haptics unavailable outside device
+      }
+
+      setJustSentLabel(
         pattern === 'sos'
-          ? Haptics.NotificationFeedbackType.Warning
-          : Haptics.NotificationFeedbackType.Success,
+          ? `SOS sent to ${getRecipientDisplayLabel()}!`
+          : `${currentPatternMeta.emoji} Buzzed ${getRecipientDisplayLabel()}!`,
       );
-    } catch {
-      // Haptics unavailable outside device
-    }
-
-    setJustSentLabel(
-      pattern === 'sos'
-        ? `SOS sent to ${getRecipientDisplayLabel()}!`
-        : `${currentPatternMeta.emoji} Buzzed ${getRecipientDisplayLabel()}!`,
-    );
-    if (sentFeedbackTimerRef.current) clearTimeout(sentFeedbackTimerRef.current);
-    sentFeedbackTimerRef.current = setTimeout(() => {
+      if (sentFeedbackTimerRef.current) clearTimeout(sentFeedbackTimerRef.current);
+      sentFeedbackTimerRef.current = setTimeout(() => {
+        setJustSentLabel(null);
+      }, 2200);
+    } catch (err) {
       setJustSentLabel(null);
-    }, 2200);
-
-    void onSendBuzz(pattern, target);
+      setSendError(
+        err instanceof Error ? err.message : 'Could not send buzz right now.',
+      );
+      if (sentFeedbackTimerRef.current) clearTimeout(sentFeedbackTimerRef.current);
+      sentFeedbackTimerRef.current = setTimeout(() => {
+        setSendError(null);
+      }, 2800);
+    }
   };
 
   const handleNormalBuzzPress = () => {
@@ -198,7 +210,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
       setSosHint('Press & hold for 1.2s so SOS is never sent by accident');
       return;
     }
-    fireBuzz(selectedPattern);
+    void fireBuzz(selectedPattern);
   };
 
   const handleSosPressIn = () => {
@@ -225,7 +237,7 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
     sosTimerRef.current = setTimeout(() => {
       sosTriggeredRef.current = true;
       setIsHoldingSos(false);
-      fireBuzz('sos');
+      fireBuzz('sos').catch(() => undefined);
       Animated.timing(sosProgressAnim, {
         toValue: 0,
         duration: 240,
@@ -445,6 +457,11 @@ export const BuzzBar: React.FC<BuzzBarProps> = ({
       </Pressable>
 
       {!!sosHint && <Text style={styles.sosHintText}>{sosHint}</Text>}
+      {!!sendError && (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorBannerText}>⚠️ {sendError}</Text>
+        </View>
+      )}
       {!!justSentLabel && (
         <View style={styles.sentBanner}>
           <Text style={styles.sentBannerText}>{justSentLabel}</Text>
@@ -581,5 +598,17 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
     color: '#2B7D56',
+  },
+  errorBanner: {
+    backgroundColor: cozyColors.dangerSoft,
+    borderRadius: cozyRadii.sm,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  errorBannerText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: cozyColors.dangerDeep,
   },
 });

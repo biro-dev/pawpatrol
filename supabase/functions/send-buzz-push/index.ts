@@ -25,9 +25,9 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 type BuzzPattern = 'short' | 'double' | 'heartbeat' | 'sos';
 
 const VIBRATION_MS: Record<BuzzPattern, number[]> = {
-  short: [0, 250],
-  double: [0, 150, 100, 150],
-  heartbeat: [0, 120, 100, 120, 500, 120, 100, 120],
+  short: [0, 180, 70, 220],
+  double: [0, 160, 90, 200],
+  heartbeat: [0, 140, 90, 160, 420, 140, 90, 160],
   sos: [0, 200, 100, 200, 100, 200, 300, 600, 100, 600, 100, 600, 300, 200, 100, 200, 100, 200],
 };
 
