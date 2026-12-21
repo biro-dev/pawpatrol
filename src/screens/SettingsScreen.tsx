@@ -30,22 +30,36 @@ import {
 } from '../theme/cozyTheme';
 import { AnimalAvatar } from '../components/AnimalAvatar';
 
+export interface CircleSettingsItem {
+  id: string;
+  name: string;
+  avatar: AvatarConfig;
+  floatingEnabled: boolean;
+  memberCount: number;
+}
+
 export interface SettingsScreenProps {
   profile: UserProfile;
   hasPartner: boolean;
   hasCircle: boolean;
   partnerName?: string | null;
   circleName?: string | null;
+  circles?: CircleSettingsItem[];
   overlayPermissionGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
   pushTokenRegistered?: boolean;
   usageStatsGranted?: boolean;
   onToggleFloatingPartner: (enabled: boolean) => void;
   onToggleFloatingFriends: (enabled: boolean) => void;
+  onToggleCircleFloating?: (groupId: string, enabled: boolean) => void;
   onToggleShareWithPartner: (shareEnabled: boolean) => void;
   onToggleShareWithFriends: (shareEnabled: boolean) => void;
   onChangePartnerAvatar: (avatar: AvatarConfig) => void | Promise<void>;
   onChangeFriendAvatar: (avatar: AvatarConfig) => void | Promise<void>;
+  onChangeCircleAvatar?: (
+    groupId: string,
+    avatar: AvatarConfig,
+  ) => void | Promise<void>;
   onChangeDistanceUnit: (unit: DistanceUnit) => void;
   onRequestOverlayPermission?: () => void;
   onRequestBatteryOptimization?: () => void;
@@ -53,7 +67,13 @@ export interface SettingsScreenProps {
   onOpenPairing?: (tab: 'partner' | 'friends') => void;
   onUnpairPartner: () => void | Promise<void>;
   onLeaveCircle: () => void | Promise<void>;
+  onLeaveCircleById?: (groupId: string) => void | Promise<void>;
 }
+
+type EditingAvatarTarget =
+  | { kind: 'partner' }
+  | { kind: 'friends' }
+  | { kind: 'circle'; groupId: string; name: string };
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   profile,
@@ -61,16 +81,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   hasCircle,
   partnerName = null,
   circleName = null,
+  circles = [],
   overlayPermissionGranted = true,
   batteryOptimizationIgnored = false,
   pushTokenRegistered = false,
   usageStatsGranted = false,
   onToggleFloatingPartner,
   onToggleFloatingFriends,
+  onToggleCircleFloating,
   onToggleShareWithPartner,
   onToggleShareWithFriends,
   onChangePartnerAvatar,
   onChangeFriendAvatar,
+  onChangeCircleAvatar,
   onChangeDistanceUnit,
   onRequestOverlayPermission,
   onRequestBatteryOptimization,
@@ -78,35 +101,63 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onOpenPairing,
   onUnpairPartner,
   onLeaveCircle,
+  onLeaveCircleById,
 }) => {
-  const [editingSlot, setEditingSlot] = useState<'partner' | 'friends' | null>(
-    null,
-  );
+  const [editingTarget, setEditingTarget] =
+    useState<EditingAvatarTarget | null>(null);
   const [draftAvatar, setDraftAvatar] = useState<AvatarConfig>(
     profile.partnerAvatar,
   );
   const [duplicateNote, setDuplicateNote] = useState<string | null>(null);
   const [savingAvatar, setSavingAvatar] = useState(false);
 
-  const openAvatarPicker = (slot: 'partner' | 'friends') => {
-    setEditingSlot(slot);
+  const openPartnerPicker = () => {
+    setEditingTarget({ kind: 'partner' });
     setDuplicateNote(null);
-    setDraftAvatar(
-      slot === 'partner' ? profile.partnerAvatar : profile.friendAvatar,
-    );
+    setDraftAvatar(profile.partnerAvatar);
   };
 
-  const handlePickAnimal = (animalId: AnimalId) => {
-    const otherAnimal =
-      editingSlot === 'partner'
-        ? profile.friendAvatar.animal
-        : profile.partnerAvatar.animal;
+  const openDefaultFriendsPicker = () => {
+    setEditingTarget({ kind: 'friends' });
+    setDuplicateNote(null);
+    setDraftAvatar(profile.friendAvatar);
+  };
 
-    if (animalId === otherAnimal) {
+  const openCirclePicker = (circle: CircleSettingsItem) => {
+    setEditingTarget({ kind: 'circle', groupId: circle.id, name: circle.name });
+    setDuplicateNote(null);
+    setDraftAvatar(circle.avatar);
+  };
+
+  // Map each animal already assigned to OTHER widgets so every floating pet stays distinct
+  const getUsedAnimalsByOthers = (
+    target: EditingAvatarTarget | null,
+  ): Map<AnimalId, string> => {
+    const used = new Map<AnimalId, string>();
+    if (!target) return used;
+    if (target.kind !== 'partner') {
+      used.set(profile.partnerAvatar.animal, 'Partner');
+    }
+    if (circles.length > 0) {
+      circles.forEach((c) => {
+        if (target.kind === 'circle' && target.groupId === c.id) return;
+        if (!used.has(c.avatar.animal)) {
+          used.set(c.avatar.animal, `"${c.name}"`);
+        }
+      });
+    } else if (target.kind !== 'friends') {
+      used.set(profile.friendAvatar.animal, 'Friend Circle');
+    }
+    return used;
+  };
+
+  const usedByOthersMap = getUsedAnimalsByOthers(editingTarget);
+
+  const handlePickAnimal = (animalId: AnimalId) => {
+    const owner = usedByOthersMap.get(animalId);
+    if (owner && usedByOthersMap.size < ANIMAL_LIST.length) {
       setDuplicateNote(
-        `Heads up: ${ANIMALS[animalId].name} is already used for your ${
-          editingSlot === 'partner' ? 'Friend Circle' : 'Partner'
-        } bubble. Pick a different animal so both bubbles stay distinct!`,
+        `Heads up: ${ANIMALS[animalId].name} is already used for ${owner}. Pick a different animal so every floating widget stays unique!`,
       );
       return;
     }
@@ -119,16 +170,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   const handleSaveAvatar = async () => {
-    if (!editingSlot || savingAvatar) return;
+    if (!editingTarget || savingAvatar) return;
     setSavingAvatar(true);
     setDuplicateNote(null);
     try {
-      if (editingSlot === 'partner') {
+      if (editingTarget.kind === 'partner') {
         await onChangePartnerAvatar(draftAvatar);
+      } else if (editingTarget.kind === 'circle' && onChangeCircleAvatar) {
+        await onChangeCircleAvatar(editingTarget.groupId, draftAvatar);
       } else {
         await onChangeFriendAvatar(draftAvatar);
       }
-      setEditingSlot(null);
+      setEditingTarget(null);
     } catch (err) {
       setDuplicateNote(
         err instanceof Error
@@ -155,16 +208,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     );
   };
 
-  const confirmLeaveCircle = () => {
+  const confirmLeaveCircle = (targetCircle?: CircleSettingsItem) => {
+    const label = targetCircle?.name || circleName || 'your Friend Circle';
     Alert.alert(
-      'Leave Friend Circle?',
-      `You will leave ${circleName || 'your Friend Circle'} and stop sharing location with circle members.`,
+      `Leave ${label}?`,
+      `You will leave ${label} and hide its floating animal widget.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Leave Circle',
           style: 'destructive',
-          onPress: () => void onLeaveCircle(),
+          onPress: () => {
+            if (targetCircle && onLeaveCircleById) {
+              void onLeaveCircleById(targetCircle.id);
+            } else {
+              void onLeaveCircle();
+            }
+          },
         },
       ],
     );
@@ -226,34 +286,73 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             />
           </View>
 
-          <View style={styles.divider} />
+          {circles.length > 0 && onToggleCircleFloating ? (
+            circles.map((circle) => (
+              <React.Fragment key={`float-${circle.id}`}>
+                <View style={styles.divider} />
+                <View style={styles.toggleRow}>
+                  <AnimalAvatar
+                    animal={circle.avatar.animal}
+                    color={circle.avatar.color}
+                    groupType="circle"
+                    size={44}
+                    interactive={false}
+                  />
+                  <View style={styles.toggleTextCol}>
+                    <Text style={styles.toggleTitle} numberOfLines={1}>
+                      {circle.name} Widget
+                    </Text>
+                    <Text style={styles.toggleSub}>
+                      {ANIMALS[circle.avatar.animal].name} • Hold opens this
+                      circle
+                    </Text>
+                  </View>
+                  <Switch
+                    value={circle.floatingEnabled}
+                    onValueChange={(enabled) =>
+                      onToggleCircleFloating(circle.id, enabled)
+                    }
+                    trackColor={{
+                      false: cozyColors.borderStrong,
+                      true: cozyColors.friends,
+                    }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+              </React.Fragment>
+            ))
+          ) : (
+            <>
+              <View style={styles.divider} />
 
-          <View style={styles.toggleRow}>
-            <AnimalAvatar
-              animal={profile.friendAvatar.animal}
-              color={profile.friendAvatar.color}
-              groupType="circle"
-              size={44}
-              interactive={false}
-            />
-            <View style={styles.toggleTextCol}>
-              <Text style={styles.toggleTitle}>
-                Floating Friend Circle Avatar
-              </Text>
-              <Text style={styles.toggleSub}>
-                Mint & sky ring • Hold opens Friends tab
-              </Text>
-            </View>
-            <Switch
-              value={profile.floatingFriendsEnabled}
-              onValueChange={onToggleFloatingFriends}
-              trackColor={{
-                false: cozyColors.borderStrong,
-                true: cozyColors.friends,
-              }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
+              <View style={styles.toggleRow}>
+                <AnimalAvatar
+                  animal={profile.friendAvatar.animal}
+                  color={profile.friendAvatar.color}
+                  groupType="circle"
+                  size={44}
+                  interactive={false}
+                />
+                <View style={styles.toggleTextCol}>
+                  <Text style={styles.toggleTitle}>
+                    Floating Friend Circle Avatar
+                  </Text>
+                  <Text style={styles.toggleSub}>
+                    Mint & sky ring • Hold opens Friends tab
+                  </Text>
+                </View>
+                <Switch
+                  value={profile.floatingFriendsEnabled}
+                  onValueChange={onToggleFloatingFriends}
+                  trackColor={{
+                    false: cozyColors.borderStrong,
+                    true: cozyColors.friends,
+                  }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+            </>
+          )}
 
           <View style={styles.divider} />
 
@@ -420,9 +519,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {/* Change Animal Avatars */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>🐾 Your Animal Avatars</Text>
-          <View style={styles.avatarCardsRow}>
+          <Text style={styles.sectionSub}>
+            Each space has its own distinct floating animal widget.
+          </Text>
+          <View style={styles.avatarCardsGrid}>
             <Pressable
-              onPress={() => openAvatarPicker('partner')}
+              onPress={openPartnerPicker}
               style={[
                 styles.avatarChangeBox,
                 {
@@ -435,39 +537,74 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 animal={profile.partnerAvatar.animal}
                 color={profile.partnerAvatar.color}
                 groupType="partner"
-                size={58}
+                size={56}
                 interactive={false}
               />
-              <Text style={styles.avatarChangeLabel}>Partner Avatar</Text>
-              <Text style={styles.avatarChangeName}>
+              <Text style={styles.avatarChangeLabel} numberOfLines={1}>
+                💕 Partner
+              </Text>
+              <Text style={styles.avatarChangeName} numberOfLines={1}>
                 {ANIMALS[profile.partnerAvatar.animal].name}
               </Text>
               <Text style={styles.avatarChangeTap}>Tap to change</Text>
             </Pressable>
 
-            <Pressable
-              onPress={() => openAvatarPicker('friends')}
-              style={[
-                styles.avatarChangeBox,
-                {
-                  backgroundColor: cozyColors.friendsSoft,
-                  borderColor: cozyColors.friends,
-                },
-              ]}
-            >
-              <AnimalAvatar
-                animal={profile.friendAvatar.animal}
-                color={profile.friendAvatar.color}
-                groupType="circle"
-                size={58}
-                interactive={false}
-              />
-              <Text style={styles.avatarChangeLabel}>Friends Avatar</Text>
-              <Text style={styles.avatarChangeName}>
-                {ANIMALS[profile.friendAvatar.animal].name}
-              </Text>
-              <Text style={styles.avatarChangeTap}>Tap to change</Text>
-            </Pressable>
+            {circles.length > 0 ? (
+              circles.map((circle) => (
+                <Pressable
+                  key={`av-${circle.id}`}
+                  onPress={() => openCirclePicker(circle)}
+                  style={[
+                    styles.avatarChangeBox,
+                    {
+                      backgroundColor: cozyColors.friendsSoft,
+                      borderColor: cozyColors.friends,
+                    },
+                  ]}
+                >
+                  <AnimalAvatar
+                    animal={circle.avatar.animal}
+                    color={circle.avatar.color}
+                    groupType="circle"
+                    size={56}
+                    interactive={false}
+                  />
+                  <Text style={styles.avatarChangeLabel} numberOfLines={1}>
+                    ✨ {circle.name}
+                  </Text>
+                  <Text style={styles.avatarChangeName} numberOfLines={1}>
+                    {ANIMALS[circle.avatar.animal].name}
+                  </Text>
+                  <Text style={styles.avatarChangeTap}>Tap to change</Text>
+                </Pressable>
+              ))
+            ) : (
+              <Pressable
+                onPress={openDefaultFriendsPicker}
+                style={[
+                  styles.avatarChangeBox,
+                  {
+                    backgroundColor: cozyColors.friendsSoft,
+                    borderColor: cozyColors.friends,
+                  },
+                ]}
+              >
+                <AnimalAvatar
+                  animal={profile.friendAvatar.animal}
+                  color={profile.friendAvatar.color}
+                  groupType="circle"
+                  size={56}
+                  interactive={false}
+                />
+                <Text style={styles.avatarChangeLabel} numberOfLines={1}>
+                  ✨ Friends Avatar
+                </Text>
+                <Text style={styles.avatarChangeName} numberOfLines={1}>
+                  {ANIMALS[profile.friendAvatar.animal].name}
+                </Text>
+                <Text style={styles.avatarChangeTap}>Tap to change</Text>
+              </Pressable>
+            )}
           </View>
         </View>
 
@@ -530,62 +667,100 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 ]}
               >
                 <Text style={styles.pairingBtnText}>
-                  {hasCircle ? 'Invite Friends ✨' : 'Join / Create Circle ✨'}
+                  {hasCircle ? 'Manage Circles ✨' : 'Join / Create Circle ✨'}
                 </Text>
               </Pressable>
             </View>
           )}
 
-          <View style={styles.dangerRow}>
-            <Pressable
-              disabled={!hasPartner}
-              onPress={confirmUnpairPartner}
-              style={[
-                styles.dangerBtn,
-                !hasPartner && styles.dangerBtnDisabled,
-              ]}
-            >
-              <Text style={styles.dangerBtnText}>Unpair Partner</Text>
-            </Pressable>
+          {circles.length > 0 && onLeaveCircleById ? (
+            <View style={styles.circlesLeaveList}>
+              {circles.map((circle) => (
+                <View key={`leave-${circle.id}`} style={styles.circleLeaveRow}>
+                  <Text style={styles.circleLeaveEmoji}>
+                    {ANIMALS[circle.avatar.animal].emoji}
+                  </Text>
+                  <View style={styles.toggleTextCol}>
+                    <Text style={styles.circleLeaveName} numberOfLines={1}>
+                      {circle.name}
+                    </Text>
+                    <Text style={styles.circleLeaveMeta}>
+                      {circle.memberCount}/12 members
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => confirmLeaveCircle(circle)}
+                    style={styles.circleLeaveBtn}
+                  >
+                    <Text style={styles.circleLeaveBtnText}>Leave</Text>
+                  </Pressable>
+                </View>
+              ))}
+              {hasPartner && (
+                <Pressable
+                  onPress={confirmUnpairPartner}
+                  style={styles.dangerBtn}
+                >
+                  <Text style={styles.dangerBtnText}>Unpair Partner</Text>
+                </Pressable>
+              )}
+            </View>
+          ) : (
+            <View style={styles.dangerRow}>
+              <Pressable
+                disabled={!hasPartner}
+                onPress={confirmUnpairPartner}
+                style={[
+                  styles.dangerBtn,
+                  !hasPartner && styles.dangerBtnDisabled,
+                ]}
+              >
+                <Text style={styles.dangerBtnText}>Unpair Partner</Text>
+              </Pressable>
 
-            <Pressable
-              disabled={!hasCircle}
-              onPress={confirmLeaveCircle}
-              style={[
-                styles.dangerBtn,
-                !hasCircle && styles.dangerBtnDisabled,
-              ]}
-            >
-              <Text style={styles.dangerBtnText}>Leave Circle</Text>
-            </Pressable>
-          </View>
+              <Pressable
+                disabled={!hasCircle}
+                onPress={() => confirmLeaveCircle()}
+                style={[
+                  styles.dangerBtn,
+                  !hasCircle && styles.dangerBtnDisabled,
+                ]}
+              >
+                <Text style={styles.dangerBtnText}>Leave Circle</Text>
+              </Pressable>
+            </View>
+          )}
         </View>
       </ScrollView>
 
       {/* Change Animal Avatar Modal */}
       <Modal
-        visible={editingSlot !== null}
+        visible={editingTarget !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setEditingSlot(null)}
+        onRequestClose={() => setEditingTarget(null)}
       >
         <View style={styles.modalOverlay}>
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={() => setEditingSlot(null)}
+            onPress={() => setEditingTarget(null)}
           />
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>
-              {editingSlot === 'partner'
+              {editingTarget?.kind === 'partner'
                 ? '💕 Choose Partner Avatar'
-                : '✨ Choose Friend Circle Avatar'}
+                : editingTarget?.kind === 'circle'
+                  ? `✨ Avatar for ${editingTarget.name}`
+                  : '✨ Choose Friend Circle Avatar'}
             </Text>
 
             <View style={styles.modalPreviewWrap}>
               <AnimalAvatar
                 animal={draftAvatar.animal}
                 color={draftAvatar.color}
-                groupType={editingSlot === 'partner' ? 'partner' : 'circle'}
+                groupType={
+                  editingTarget?.kind === 'partner' ? 'partner' : 'circle'
+                }
                 size={76}
                 reaction="tap_happy"
               />
@@ -604,9 +779,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               {ANIMAL_LIST.map((animal) => {
                 const selected = draftAvatar.animal === animal.id;
                 const usedByOther =
-                  editingSlot === 'partner'
-                    ? profile.friendAvatar.animal === animal.id
-                    : profile.partnerAvatar.animal === animal.id;
+                  usedByOthersMap.has(animal.id) &&
+                  usedByOthersMap.size < ANIMAL_LIST.length;
 
                 return (
                   <Pressable
@@ -616,22 +790,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       styles.animalCell,
                       selected && {
                         backgroundColor:
-                          editingSlot === 'partner'
+                          editingTarget?.kind === 'partner'
                             ? cozyColors.partnerSoft
                             : cozyColors.friendsSoft,
                         borderColor:
-                          editingSlot === 'partner'
+                          editingTarget?.kind === 'partner'
                             ? cozyColors.partner
                             : cozyColors.friends,
                       },
-                      usedByOther && { opacity: 0.55 },
+                      usedByOther && { opacity: 0.45 },
                     ]}
                   >
                     <AnimalAvatar
                       animal={animal.id}
                       color={animal.defaultColor}
                       groupType={
-                        editingSlot === 'partner' ? 'partner' : 'circle'
+                        editingTarget?.kind === 'partner' ? 'partner' : 'circle'
                       }
                       size={44}
                       showRing={selected}
@@ -663,7 +837,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
             <View style={styles.modalActions}>
               <Pressable
-                onPress={() => setEditingSlot(null)}
+                onPress={() => setEditingTarget(null)}
                 style={styles.cancelBtn}
               >
                 <Text style={styles.cancelBtnText}>Cancel</Text>
@@ -675,7 +849,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   styles.saveBtn,
                   {
                     backgroundColor:
-                      editingSlot === 'partner'
+                      editingTarget?.kind === 'partner'
                         ? cozyColors.partner
                         : cozyColors.friends,
                     opacity: savingAvatar ? 0.6 : 1,
@@ -790,17 +964,59 @@ const styles = StyleSheet.create({
   statusPillTextAction: {
     color: '#9A570C',
   },
-  avatarCardsRow: {
+  avatarCardsGrid: {
     flexDirection: 'row',
-    gap: 12,
+    flexWrap: 'wrap',
+    gap: 10,
   },
   avatarChangeBox: {
-    flex: 1,
+    width: '48%',
+    flexGrow: 1,
     borderRadius: cozyRadii.md,
     padding: 12,
     borderWidth: 1.5,
     alignItems: 'center',
     gap: 4,
+  },
+  circlesLeaveList: {
+    gap: 8,
+  },
+  circleLeaveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: cozyColors.canvas,
+    borderRadius: cozyRadii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: cozyColors.border,
+  },
+  circleLeaveEmoji: {
+    fontSize: 22,
+  },
+  circleLeaveName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  circleLeaveMeta: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: cozyColors.textSecondary,
+  },
+  circleLeaveBtn: {
+    backgroundColor: cozyColors.dangerSoft,
+    borderWidth: 1,
+    borderColor: cozyColors.danger,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: cozyRadii.pill,
+  },
+  circleLeaveBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: cozyColors.dangerDeep,
   },
   avatarChangeLabel: {
     fontSize: 11.5,

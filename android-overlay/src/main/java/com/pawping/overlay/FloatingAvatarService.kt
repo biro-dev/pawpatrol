@@ -83,6 +83,7 @@ class FloatingAvatarService : Service() {
 
         const val EXTRA_STATE_JSON = "stateJson"
         const val EXTRA_BUBBLE_TYPE = "bubbleType"
+        const val EXTRA_BUBBLE_ID = "bubbleId"
         const val EXTRA_TEXT = "text"
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_PATTERN = "pattern"
@@ -103,6 +104,7 @@ class FloatingAvatarService : Service() {
 
         private const val PREFS = "pawping_floating_avatar"
         private const val KEY_BUZZ_CONTEXT = "buzz_context_json"
+        private const val KEY_PERSISTED_KEYS = "persisted_bubble_keys"
         private val TYPES = listOf(BubbleState.TYPE_PARTNER, BubbleState.TYPE_CIRCLE)
 
         /** The running service (set on the first onStartCommand, cleared when stopping). Main-thread owned. */
@@ -114,7 +116,7 @@ class FloatingAvatarService : Service() {
 
         /** Set by FloatingAvatarModule to forward overlay events (tap/longPress/dismissed) to JS. */
         @Volatile
-        var eventSink: ((type: String, bubbleType: String) -> Unit)? = null
+        var eventSink: ((type: String, bubbleType: String, bubbleId: String) -> Unit)? = null
 
         /** Plays a custom waveform `[delay, on, off, on, ...]` (ms). Works without an Activity. */
         fun vibratePattern(context: Context, pattern: LongArray) {
@@ -151,22 +153,41 @@ class FloatingAvatarService : Service() {
             }
         }
 
-        /** Persists the last known bubble state (without speech) so a sticky restart can restore it. */
-        fun persistState(context: Context, state: BubbleState) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString("${state.bubbleType}_state", state.toJson(includeSpeech = false))
-                .apply()
+        private fun allPersistedKeys(prefs: android.content.SharedPreferences): Set<String> {
+            val keys = LinkedHashSet<String>()
+            keys.addAll(TYPES)
+            prefs.getStringSet(KEY_PERSISTED_KEYS, null)?.let { keys.addAll(it) }
+            return keys
         }
 
-        /** Returns true if at least one persisted bubble (`partner` or `circle`) is marked visible. */
+        /** Persists the last known bubble state (without speech) so a sticky restart can restore it. */
+        fun persistState(context: Context, state: BubbleState) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val key = state.effectiveKey
+            val existingKeys = HashSet(prefs.getStringSet(KEY_PERSISTED_KEYS, emptySet()) ?: emptySet())
+            val edit = prefs.edit()
+            if (state.visible) {
+                existingKeys.add(key)
+                edit.putString("${key}_state", state.toJson(includeSpeech = false))
+            } else {
+                edit.putString("${key}_state", state.toJson(includeSpeech = false))
+                if (key.startsWith("circle:")) {
+                    existingKeys.remove(key)
+                }
+            }
+            edit.putStringSet(KEY_PERSISTED_KEYS, existingKeys)
+            edit.apply()
+        }
+
+        /** Returns true if at least one persisted bubble (`partner` or any `circle`) is marked visible. */
         fun hasVisiblePersistedBubble(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            for (type in TYPES) {
-                val json = prefs.getString("${type}_state", null) ?: continue
+            for (key in allPersistedKeys(prefs)) {
+                val json = prefs.getString("${key}_state", null) ?: continue
                 try {
                     if (BubbleState.fromJson(json).visible) return true
                 } catch (e: JSONException) {
-                    Log.w(TAG, "Ignoring malformed persisted state for $type", e)
+                    Log.w(TAG, "Ignoring malformed persisted state for $key", e)
                 }
             }
             return false
@@ -188,21 +209,22 @@ class FloatingAvatarService : Service() {
         fun persistAllHidden(context: Context) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val edit = prefs.edit()
-            for (type in TYPES) {
-                val json = prefs.getString("${type}_state", null) ?: continue
+            for (key in allPersistedKeys(prefs)) {
+                val json = prefs.getString("${key}_state", null) ?: continue
                 try {
-                    edit.putString("${type}_state", BubbleState.fromJson(json).copy(visible = false).toJson())
+                    edit.putString("${key}_state", BubbleState.fromJson(json).copy(visible = false).toJson())
                 } catch (e: JSONException) {
-                    edit.remove("${type}_state")
+                    edit.remove("${key}_state")
                 }
             }
+            edit.putStringSet(KEY_PERSISTED_KEYS, emptySet())
             edit.apply()
         }
     }
 
     // =================================================================== bubble holder
 
-    private inner class BubbleHolder(val type: String, val view: AvatarBubbleView) {
+    private inner class BubbleHolder(val key: String, val type: String, val view: AvatarBubbleView) {
         val params: WindowManager.LayoutParams = overlayParams(touchable = true).apply {
             gravity = Gravity.TOP or Gravity.START
         }
@@ -322,11 +344,14 @@ class FloatingAvatarService : Service() {
 
             ACTION_SPEECH -> {
                 val type = BubbleState.normalizeType(intent.getStringExtra(EXTRA_BUBBLE_TYPE))
+                val explicitId = intent.getStringExtra(EXTRA_BUBBLE_ID)?.trim()?.takeIf { it.isNotEmpty() }
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 val duration = intent.getLongExtra(EXTRA_DURATION_MS, BubbleState.DEFAULT_SPEECH_MS)
-                val holder = holders[type]
+                val holder = (explicitId?.let { holders[it] })
+                    ?: holders[type]
+                    ?: holders.values.firstOrNull { it.type == type }
                 if (holder == null) {
-                    Log.i(TAG, "Speech for hidden '$type' bubble ignored: $text")
+                    Log.i(TAG, "Speech for hidden '${explicitId ?: type}' bubble ignored: $text")
                 } else {
                     showSpeechOn(holder, text, duration)
                 }
@@ -346,13 +371,14 @@ class FloatingAvatarService : Service() {
 
     private fun applyState(state: BubbleState) {
         persistState(this, state)
-        val existing = holders[state.bubbleType]
+        val key = state.effectiveKey
+        val existing = holders[key]
         if (!state.visible) {
             existing?.let { removeBubble(it) }
             return
         }
         if (!Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "Overlay permission missing; cannot show '${state.bubbleType}' bubble")
+            Log.w(TAG, "Overlay permission missing; cannot show '$key' bubble")
             return
         }
         val holder = if (existing != null) {
@@ -371,13 +397,13 @@ class FloatingAvatarService : Service() {
     }
 
     private fun restorePersistedBubbles() {
-        for (type in TYPES) {
-            val json = prefs.getString("${type}_state", null) ?: continue
+        for (key in allPersistedKeys(prefs)) {
+            val json = prefs.getString("${key}_state", null) ?: continue
             try {
                 val state = BubbleState.fromJson(json)
                 if (state.visible) applyState(state)
             } catch (e: JSONException) {
-                Log.w(TAG, "Bad persisted state for $type", e)
+                Log.w(TAG, "Bad persisted state for $key", e)
             }
         }
         scheduleStopIfIdle()
@@ -386,7 +412,7 @@ class FloatingAvatarService : Service() {
     private fun stopAll(fromNotification: Boolean) {
         persistAllHidden(this)
         holders.values.toList().forEach { holder ->
-            if (fromNotification) eventSink?.invoke(EVENT_DISMISSED, holder.type)
+            if (fromNotification) eventSink?.invoke(EVENT_DISMISSED, holder.type, holder.key)
             removeBubble(holder, persist = false)
         }
         handler.removeCallbacks(stopIfIdleRunnable)
@@ -442,7 +468,7 @@ class FloatingAvatarService : Service() {
     private fun buildNotification(): Notification {
         val immutable = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
         val contentPi = PendingIntent.getActivity(
-            this, 1, dashboardIntent(BubbleState.TYPE_PARTNER),
+            this, 1, dashboardIntent(BubbleState.TYPE_PARTNER, BubbleState.TYPE_PARTNER),
             PendingIntent.FLAG_UPDATE_CURRENT or immutable,
         )
         val stopIntent = Intent(this, FloatingAvatarService::class.java)
@@ -549,24 +575,32 @@ class FloatingAvatarService : Service() {
 
     private fun savePosition(h: BubbleHolder) {
         prefs.edit()
-            .putInt("${h.type}_y", h.anchorY)
-            .putBoolean("${h.type}_right", h.view.dockedRight)
+            .putInt("${h.key}_y", h.anchorY)
+            .putBoolean("${h.key}_right", h.view.dockedRight)
             .apply()
     }
 
     // =================================================================== bubbles
 
     private fun createBubble(state: BubbleState): BubbleHolder? {
+        val key = state.effectiveKey
         val type = state.bubbleType
         val view = AvatarBubbleView(uiContext)
-        val h = BubbleHolder(type, view)
+        val h = BubbleHolder(key, type, view)
         view.applyState(state)
 
         val screen = screenSize()
         val ins = systemInsets()
-        view.dockedRight = prefs.getBoolean("${type}_right", true)
-        val defaultY = (screen.y * 0.28f).roundToInt() + if (type == BubbleState.TYPE_CIRCLE) dp(118) else 0
-        h.anchorY = prefs.getInt("${type}_y", defaultY)
+        val circleCountBefore = holders.values.count { it.type == BubbleState.TYPE_CIRCLE }
+        val defaultRight = if (type == BubbleState.TYPE_CIRCLE && circleCountBefore % 2 == 1) false else true
+        view.dockedRight = prefs.getBoolean("${key}_right", defaultRight)
+        val defaultY = if (type == BubbleState.TYPE_CIRCLE) {
+            val slot = circleCountBefore + 1
+            (screen.y * 0.22f).roundToInt() + dp(108) * slot
+        } else {
+            (screen.y * 0.22f).roundToInt()
+        }
+        h.anchorY = prefs.getInt("${key}_y", defaultY)
         h.anchorX = if (view.dockedRight) screen.x - view.boxWidth - ins.right else ins.left
         clampAnchor(h)
         view.speechBelow = h.anchorY - view.estimatedSpeechHeight() < ins.top
@@ -581,10 +615,10 @@ class FloatingAvatarService : Service() {
             windowManager.addView(view, h.params)
             h.attached = true
         } catch (e: Exception) {
-            Log.e(TAG, "Unable to add '$type' bubble overlay", e)
+            Log.e(TAG, "Unable to add '$key' bubble overlay", e)
             return null
         }
-        holders[type] = h
+        holders[key] = h
         handler.removeCallbacks(stopIfIdleRunnable)
 
         // cute pop-in
@@ -602,7 +636,7 @@ class FloatingAvatarService : Service() {
     }
 
     private fun removeBubble(h: BubbleHolder, persist: Boolean = true) {
-        holders.remove(h.type)
+        holders.remove(h.key)
         if (persist) persistState(this, h.view.state.copy(visible = false))
         h.snapAnimator?.cancel()
         h.view.listener = null
@@ -798,7 +832,7 @@ class FloatingAvatarService : Service() {
         h.view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         val sink = eventSink
         if (sink != null) {
-            sink.invoke(EVENT_TAP, h.type)
+            sink.invoke(EVENT_TAP, h.type, h.key)
         } else {
             sendClosedAppBuzz(h)
         }
@@ -806,7 +840,7 @@ class FloatingAvatarService : Service() {
 
     private fun sendClosedAppBuzz(h: BubbleHolder) {
         val now = SystemClock.elapsedRealtime()
-        val last = lastNativeBuzzAt[h.type] ?: 0L
+        val last = lastNativeBuzzAt[h.key] ?: 0L
         if (last > 0L && now - last < NATIVE_BUZZ_COOLDOWN_MS) return
 
         val raw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim()
@@ -827,25 +861,48 @@ class FloatingAvatarService : Service() {
         val accessToken = optClean("accessToken")
         val userId = optClean("userId")
 
-        val groupId: String
-        val toUserIds: List<String>
+        var groupId = ""
+        val toUserIds = ArrayList<String>()
         if (h.type == BubbleState.TYPE_CIRCLE) {
-            groupId = optClean("circleGroupId")
-            val arr = ctx.optJSONArray("circleUserIds")
-            val list = ArrayList<String>()
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    if (!arr.isNull(i)) {
-                        val id = arr.optString(i, "").trim()
-                        if (id.isNotEmpty()) list.add(id)
+            val targetGroupId = if (h.key.startsWith("circle:")) h.key.removePrefix("circle:") else ""
+            val circlesArr = ctx.optJSONArray("circles")
+            var matched = false
+            if (circlesArr != null && targetGroupId.isNotEmpty()) {
+                for (i in 0 until circlesArr.length()) {
+                    val item = circlesArr.optJSONObject(i) ?: continue
+                    val cid = if (item.isNull("groupId")) "" else item.optString("groupId", "").trim()
+                    if (cid == targetGroupId) {
+                        groupId = cid
+                        val arr = item.optJSONArray("userIds")
+                        if (arr != null) {
+                            for (j in 0 until arr.length()) {
+                                if (!arr.isNull(j)) {
+                                    val uid = arr.optString(j, "").trim()
+                                    if (uid.isNotEmpty()) toUserIds.add(uid)
+                                }
+                            }
+                        }
+                        matched = true
+                        break
                     }
                 }
             }
-            toUserIds = list
+            if (!matched) {
+                groupId = optClean("circleGroupId")
+                val arr = ctx.optJSONArray("circleUserIds")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        if (!arr.isNull(i)) {
+                            val id = arr.optString(i, "").trim()
+                            if (id.isNotEmpty()) toUserIds.add(id)
+                        }
+                    }
+                }
+            }
         } else {
             groupId = optClean("partnerGroupId")
             val partnerId = optClean("partnerUserId")
-            toUserIds = if (partnerId.isNotEmpty()) listOf(partnerId) else emptyList()
+            if (partnerId.isNotEmpty()) toUserIds.add(partnerId)
         }
 
         if (
@@ -859,7 +916,7 @@ class FloatingAvatarService : Service() {
             return
         }
 
-        lastNativeBuzzAt[h.type] = now
+        lastNativeBuzzAt[h.key] = now
 
         val worker = Thread(
             {
@@ -895,7 +952,7 @@ class FloatingAvatarService : Service() {
                         )
                         if (pushCode in 200..299) {
                             handler.post {
-                                if (holders[h.type] === h) {
+                                if (holders[h.key] === h) {
                                     showSpeechOn(h, "Buzzed! \uD83D\uDC3E", 2200L)
                                 }
                             }
@@ -906,7 +963,7 @@ class FloatingAvatarService : Service() {
                         Log.w(TAG, "Closed-app buzz insert failed with HTTP $insertCode")
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Closed-app buzz failed for '${h.type}'", e)
+                    Log.w(TAG, "Closed-app buzz failed for '${h.key}'", e)
                 }
             },
             "PawPingNativeBuzz",
@@ -953,7 +1010,7 @@ class FloatingAvatarService : Service() {
         h.view.performHapticFeedback(feedback)
         h.view.playTapAnimation(withHearts = false)
         try {
-            startActivity(dashboardIntent(h.type))
+            startActivity(dashboardIntent(h.key, h.type))
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "Deep link not handled, falling back to launcher intent", e)
             packageManager.getLaunchIntentForPackage(packageName)?.let {
@@ -963,12 +1020,21 @@ class FloatingAvatarService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Unable to open dashboard", e)
         }
-        eventSink?.invoke(EVENT_LONG_PRESS, h.type)
+        eventSink?.invoke(EVENT_LONG_PRESS, h.type, h.key)
     }
 
-    private fun dashboardIntent(type: String): Intent {
-        val tab = if (type == BubbleState.TYPE_CIRCLE) "friends" else "partner"
-        return Intent(Intent.ACTION_VIEW, Uri.parse("partnermap://dashboard?tab=$tab")).apply {
+    private fun dashboardIntent(key: String, type: String): Intent {
+        val uri = if (type == BubbleState.TYPE_CIRCLE) {
+            val gid = if (key.startsWith("circle:")) key.removePrefix("circle:") else ""
+            if (gid.isNotEmpty()) {
+                "partnermap://dashboard?tab=friends&groupId=${Uri.encode(gid)}"
+            } else {
+                "partnermap://dashboard?tab=friends"
+            }
+        } else {
+            "partnermap://dashboard?tab=partner"
+        }
+        return Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
             setPackage(packageName)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
@@ -991,7 +1057,7 @@ class FloatingAvatarService : Service() {
         if (dropOnDismiss) {
             h.view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             removeBubble(h)
-            eventSink?.invoke(EVENT_DISMISSED, h.type)
+            eventSink?.invoke(EVENT_DISMISSED, h.type, h.key)
         } else {
             snapToEdge(h, animate = true)
         }

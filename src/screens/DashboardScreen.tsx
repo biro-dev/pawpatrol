@@ -52,6 +52,14 @@ export interface DashboardPerson {
   isStale?: boolean;
 }
 
+export interface CircleSummaryItem {
+  id: string;
+  name: string;
+  memberCount: number;
+  animal: AnimalId;
+  color: string;
+}
+
 export interface DashboardScreenProps {
   initialTab?: 'partner' | 'friends';
   profile: UserProfile;
@@ -59,6 +67,9 @@ export interface DashboardScreenProps {
   partner?: DashboardPerson | null;
   friends: DashboardPerson[];
   circleName?: string | null;
+  circles?: CircleSummaryItem[];
+  selectedCircleId?: string | null;
+  onSelectCircle?: (groupId: string) => void;
   isCircleCreator?: boolean;
   onRemoveCircleMember?: (userId: string) => void | Promise<void>;
   myPartnerStatus?: UserStatus | null;
@@ -124,6 +135,9 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
   partner = null,
   friends,
   circleName = 'Friend Circle',
+  circles = [],
+  selectedCircleId = null,
+  onSelectCircle,
   isCircleCreator = false,
   onRemoveCircleMember,
   myPartnerStatus = null,
@@ -147,13 +161,24 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
     setActiveTab(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    setSelectedFriendId(null);
+  }, [selectedCircleId]);
+
   const groupType: GroupType = activeTab === 'partner' ? 'partner' : 'circle';
   const activeMyStatus =
     activeTab === 'partner' ? myPartnerStatus : myFriendsStatus;
 
   const filteredFeed = useMemo(
-    () => activityFeed.filter((item) => item.groupType === groupType),
-    [activityFeed, groupType],
+    () =>
+      activityFeed.filter((item) => {
+        if (item.groupType !== groupType) return false;
+        if (groupType === 'circle' && selectedCircleId) {
+          return item.groupId === selectedCircleId;
+        }
+        return true;
+      }),
+    [activityFeed, groupType, selectedCircleId],
   );
 
   const handleDirections = (person: DashboardPerson) => {
@@ -393,7 +418,9 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
                 activeTab === 'friends' && { color: cozyColors.friendsDeep },
               ]}
             >
-              ✨ Friends{friends.length > 0 ? ` (${friends.length})` : ''}
+              {circles.length > 1
+                ? `✨ Circles (${circles.length})`
+                : `✨ Friends${friends.length > 0 ? ` (${friends.length})` : ''}`}
             </Text>
           </Pressable>
         </View>
@@ -423,6 +450,98 @@ const DashboardScreenInner: React.FC<DashboardScreenProps> = ({
               )}
             </View>
           )
+        ) : circles.length > 0 ? (
+          <View style={styles.friendsList}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.circleSwitcherRow}
+            >
+              {circles.map((c) => {
+                const active = c.id === selectedCircleId;
+                const animalMeta = getAnimalMeta(c.animal);
+                return (
+                  <Pressable
+                    key={c.id}
+                    onPress={() => onSelectCircle?.(c.id)}
+                    style={[
+                      styles.circlePill,
+                      active && styles.circlePillActive,
+                    ]}
+                  >
+                    <Text style={styles.circlePillEmoji}>
+                      {animalMeta.emoji}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.circlePillName,
+                        active && styles.circlePillNameActive,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {c.name}
+                    </Text>
+                    <Text style={styles.circlePillCount}>{c.memberCount}</Text>
+                  </Pressable>
+                );
+              })}
+              {onOpenPairing && (
+                <Pressable
+                  onPress={() => onOpenPairing('friends')}
+                  style={styles.newCirclePill}
+                >
+                  <Text style={styles.newCirclePillText}>+ New</Text>
+                </Pressable>
+              )}
+            </ScrollView>
+
+            <View style={styles.circleCreatorRow}>
+              <Text style={styles.circleCreatorName} numberOfLines={1}>
+                {circleName || 'Friend Circle'}
+              </Text>
+              <View style={styles.circleHeaderActions}>
+                {isCircleCreator && (
+                  <View style={styles.creatorBadge}>
+                    <Text style={styles.creatorBadgeText}>👑 Creator</Text>
+                  </View>
+                )}
+                {onOpenPairing && (
+                  <Pressable
+                    onPress={() => onOpenPairing('friends')}
+                    style={styles.circleInviteMini}
+                  >
+                    <Text style={styles.circleInviteMiniText}>+ Invite</Text>
+                  </Pressable>
+                )}
+              </View>
+            </View>
+
+            {friends.length > 0 ? (
+              friends.map((friend) => renderPersonCard(friend, 'circle', false))
+            ) : (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyEmoji}>💌🐾</Text>
+                <Text style={styles.emptyTitle}>
+                  Invite friends to {circleName || 'this circle'}
+                </Text>
+                <Text style={styles.emptySub}>
+                  Share the 6-digit code so friends appear here and activate
+                  this circle&apos;s floating animal widget.
+                </Text>
+                {onOpenPairing && (
+                  <Pressable
+                    onPress={() => onOpenPairing('friends')}
+                    style={[
+                      styles.emptyCta,
+                      { backgroundColor: cozyColors.friends },
+                    ]}
+                  >
+                    <Text style={styles.emptyCtaText}>Share Invite Code</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </View>
         ) : friends.length > 0 ? (
           <View style={styles.friendsList}>
             {isCircleCreator && (
@@ -685,11 +804,87 @@ const styles = StyleSheet.create({
   friendsList: {
     gap: 12,
   },
+  circleSwitcherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  circlePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: cozyColors.surface,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: cozyRadii.pill,
+    ...cozyShadows.soft,
+  },
+  circlePillActive: {
+    backgroundColor: cozyColors.friendsSoft,
+    borderColor: cozyColors.friends,
+  },
+  circlePillEmoji: {
+    fontSize: 15,
+  },
+  circlePillName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: cozyColors.textSecondary,
+    maxWidth: 120,
+  },
+  circlePillNameActive: {
+    color: cozyColors.friendsDeep,
+    fontWeight: '800',
+  },
+  circlePillCount: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: cozyColors.textMuted,
+    backgroundColor: cozyColors.canvas,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: cozyRadii.pill,
+  },
+  newCirclePill: {
+    backgroundColor: cozyColors.canvasWarm,
+    borderWidth: 1.5,
+    borderColor: cozyColors.borderStrong,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: cozyRadii.pill,
+  },
+  newCirclePillText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
   circleCreatorRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 4,
+    gap: 8,
+  },
+  circleHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  circleInviteMini: {
+    backgroundColor: cozyColors.friendsSoft,
+    borderWidth: 1,
+    borderColor: cozyColors.friends,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: cozyRadii.pill,
+  },
+  circleInviteMiniText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: cozyColors.friendsDeep,
   },
   circleCreatorName: {
     fontSize: 13.5,

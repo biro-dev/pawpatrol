@@ -57,6 +57,8 @@ export interface GroupMember {
   groupId: string;
   userId: string;
   joinedAt: string;
+  avatarAnimal?: AnimalId | null;
+  avatarColor?: string | null;
   profile?: UserProfile;
 }
 
@@ -146,6 +148,8 @@ export interface SpeechBubbleMessage {
 
 export interface FloatingBubbleState {
   bubbleType: GroupType; // 'partner' | 'circle'
+  /** Unique widget key (e.g. 'partner' or 'circle:<groupId>') for independent multi-circle widgets. */
+  bubbleId?: string;
   visible: boolean;
   animal: AnimalId;
   accentColor: string;

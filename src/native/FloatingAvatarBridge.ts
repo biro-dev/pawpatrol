@@ -10,6 +10,8 @@ export type FloatingAvatarEventType = 'tap' | 'longPress' | 'dismissed';
 export interface FloatingAvatarEvent {
   event: FloatingAvatarEventType;
   bubbleType: GroupType;
+  bubbleId?: string;
+  groupId?: string | null;
 }
 
 export interface NativeBuzzContext {
@@ -21,6 +23,7 @@ export interface NativeBuzzContext {
   partnerUserId: string | null;
   circleGroupId: string | null;
   circleUserIds: string[];
+  circles?: Array<{ groupId: string; userIds: string[] }>;
 }
 
 interface NativeFloatingAvatarModule extends NativeModule {
@@ -34,6 +37,12 @@ interface NativeFloatingAvatarModule extends NativeModule {
     text: string,
     durationMs: number,
   ): Promise<void>;
+  showSpeechBubbleForId?(
+    bubbleId: string,
+    bubbleType: string,
+    text: string,
+    durationMs: number,
+  ): Promise<void>;
   triggerBackgroundVibration(patternMs: number[]): Promise<void>;
   stopAllBubbles(): Promise<void>;
   syncBuzzContext?(contextJson: string): Promise<void>;
@@ -42,7 +51,7 @@ interface NativeFloatingAvatarModule extends NativeModule {
   requestUsageStatsPermission?(): Promise<void>;
 }
 
-const lastBubbleStates: Partial<Record<GroupType, FloatingBubbleState>> = {};
+const lastBubbleStates: Record<string, FloatingBubbleState> = {};
 let cachedEmitter: NativeEventEmitter | null = null;
 
 function getNativeModule(): NativeFloatingAvatarModule | null {
@@ -69,8 +78,10 @@ function normalizeBubbleType(bubbleType: GroupType): GroupType {
 
 function normalizeBubbleState(state: FloatingBubbleState): FloatingBubbleState {
   const bubbleType = normalizeBubbleType(state.bubbleType);
+  const bubbleId = state.bubbleId?.trim() ? state.bubbleId.trim() : bubbleType;
   return {
     bubbleType,
+    bubbleId,
     visible: Boolean(state.visible),
     animal: state.animal,
     accentColor:
@@ -161,13 +172,14 @@ export async function requestIgnoreBatteryOptimizations(): Promise<void> {
  */
 export async function updateBubble(state: FloatingBubbleState): Promise<void> {
   const normalized = normalizeBubbleState(state);
-  lastBubbleStates[normalized.bubbleType] = normalized;
+  const key = normalized.bubbleId ?? normalized.bubbleType;
+  lastBubbleStates[key] = normalized;
 
   const nativeModule = getNativeModule();
   if (!nativeModule) {
     logUnavailable(
       'updateBubble',
-      `${normalized.bubbleType}, visible=${normalized.visible}, animal=${normalized.animal}`,
+      `${key}, visible=${normalized.visible}, animal=${normalized.animal}`,
     );
     return;
   }
@@ -175,15 +187,17 @@ export async function updateBubble(state: FloatingBubbleState): Promise<void> {
 }
 
 /**
- * Convenience helper to hide a single bubble (`partner` or `circle`) without stopping the other.
+ * Convenience helper to hide a single bubble (`partner`, `circle`, or `circle:<groupId>`) without stopping others.
  */
-export async function hideBubble(bubbleType: GroupType): Promise<void> {
+export async function hideBubble(bubbleType: GroupType, bubbleId?: string): Promise<void> {
   const normalizedType = normalizeBubbleType(bubbleType);
-  const previous = lastBubbleStates[normalizedType];
+  const key = bubbleId?.trim() ? bubbleId.trim() : normalizedType;
+  const previous = lastBubbleStates[key];
   const hiddenState: FloatingBubbleState = previous
-    ? { ...previous, visible: false, speechText: null, thoughtText: null }
+    ? { ...previous, bubbleId: key, visible: false, speechText: null, thoughtText: null }
     : {
         bubbleType: normalizedType,
+        bubbleId: key,
         visible: false,
         animal: normalizedType === 'circle' ? 'shiba' : 'bunny',
         accentColor: normalizedType === 'circle' ? '#D0F4DE' : '#FFE4EC',
@@ -206,6 +220,7 @@ export async function showSpeechBubble(
   bubbleType: GroupType,
   text: string,
   durationMs: number = DEFAULT_SPEECH_DURATION_MS,
+  bubbleId?: string,
 ): Promise<void> {
   const normalizedType = normalizeBubbleType(bubbleType);
   const cleanText = text?.trim() ?? '';
@@ -221,7 +236,16 @@ export async function showSpeechBubble(
   if (!nativeModule) {
     logUnavailable(
       'showSpeechBubble',
-      `${normalizedType}: "${cleanText}" (${safeDuration}ms)`,
+      `${bubbleId ?? normalizedType}: "${cleanText}" (${safeDuration}ms)`,
+    );
+    return;
+  }
+  if (bubbleId?.trim() && typeof nativeModule.showSpeechBubbleForId === 'function') {
+    await nativeModule.showSpeechBubbleForId(
+      bubbleId.trim(),
+      normalizedType,
+      cleanText,
+      safeDuration,
     );
     return;
   }
@@ -254,8 +278,7 @@ export async function triggerBackgroundVibration(
  * Hides both `partner` and `circle` bubbles and stops `FloatingAvatarService`.
  */
 export async function stopAllBubbles(): Promise<void> {
-  delete lastBubbleStates.partner;
-  delete lastBubbleStates.circle;
+  Object.keys(lastBubbleStates).forEach((k) => delete lastBubbleStates[k]);
 
   const nativeModule = getNativeModule();
   if (!nativeModule) {
@@ -349,7 +372,17 @@ export function addFloatingAvatarListener(
       }
       const bubbleType: GroupType =
         record.bubbleType === 'circle' ? 'circle' : 'partner';
-      listener({ event, bubbleType });
+      const bubbleId =
+        typeof record.bubbleId === 'string' && record.bubbleId.trim()
+          ? record.bubbleId.trim()
+          : bubbleType;
+      const groupId =
+        typeof record.groupId === 'string' && record.groupId.trim()
+          ? record.groupId.trim()
+          : bubbleId.startsWith('circle:')
+            ? bubbleId.slice('circle:'.length)
+            : null;
+      listener({ event, bubbleType, bubbleId, groupId });
     },
   );
 
@@ -362,11 +395,11 @@ export function addFloatingAvatarListener(
  * Convenience listener invoked when the user drags a floating bubble onto the `×` dismiss target.
  */
 export function addBubbleDismissListener(
-  onDismissed: (bubbleType: GroupType) => void,
+  onDismissed: (bubbleType: GroupType, groupId?: string | null) => void,
 ): () => void {
   return addFloatingAvatarListener((payload) => {
     if (payload.event === 'dismissed') {
-      onDismissed(payload.bubbleType);
+      onDismissed(payload.bubbleType, payload.groupId ?? null);
     }
   });
 }

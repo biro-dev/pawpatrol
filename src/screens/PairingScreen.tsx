@@ -11,7 +11,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Group, GroupType, InviteCode } from '../types/models';
+import { AvatarConfig, Group, GroupType, InviteCode } from '../types/models';
+import { ANIMALS } from '../constants/animals';
 import {
   cozyColors,
   cozyRadii,
@@ -26,13 +27,17 @@ export interface PairingScreenProps {
   partnerGroup?: Group | null;
   partnerMemberName?: string | null;
   circleGroup?: Group | null;
+  circleGroups?: Group[];
   circleMemberCount?: number;
+  circleMemberCounts?: Record<string, number>;
+  circleAvatars?: Record<string, AvatarConfig>;
   activeInviteCode?: InviteCode | null;
   isLoading?: boolean;
   errorMessage?: string | null;
   onGenerateInvite: (
     type: GroupType,
     circleName?: string,
+    opts?: { groupId?: string; createNew?: boolean },
   ) => void | Promise<void>;
   onRedeemInvite: (code: string, type: GroupType) => void | Promise<void>;
   onShareInviteCode?: (code: string, type: GroupType) => void;
@@ -44,7 +49,10 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
   partnerGroup = null,
   partnerMemberName = null,
   circleGroup = null,
+  circleGroups = [],
   circleMemberCount = 0,
+  circleMemberCounts = {},
+  circleAvatars = {},
   activeInviteCode = null,
   isLoading = false,
   errorMessage = null,
@@ -54,8 +62,10 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
   onContinueToApp,
 }) => {
   const [tab, setTab] = useState<'partner' | 'friends'>(initialTab);
+  const allCircles =
+    circleGroups.length > 0 ? circleGroups : circleGroup ? [circleGroup] : [];
   const [circleName, setCircleName] = useState(
-    circleGroup?.name ?? 'Cozy Squad',
+    allCircles.length === 0 ? 'Cozy Squad' : '',
   );
   const [codeInput, setCodeInput] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -71,16 +81,34 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
       ? activeInviteCode
       : null;
 
+  const inviteTargetCircle =
+    visibleInvite && groupType === 'circle'
+      ? allCircles.find((c) => c.id === visibleInvite.groupId) ?? null
+      : null;
+
   const formattedCode = visibleInvite
     ? visibleInvite.code.split('').join(' ')
     : null;
 
   const handleGenerate = () => {
     setLocalError(null);
-    void onGenerateInvite(
-      groupType,
-      groupType === 'circle' ? circleName.trim() || 'Friend Circle' : undefined,
-    );
+    if (groupType === 'circle') {
+      void onGenerateInvite(
+        'circle',
+        circleName.trim() || `Friend Circle ${allCircles.length + 1}`,
+        { createNew: true },
+      );
+      setCircleName('');
+    } else {
+      void onGenerateInvite('partner');
+    }
+  };
+
+  const handleInviteExistingCircle = (circle: Group) => {
+    setLocalError(null);
+    void onGenerateInvite('circle', circle.name ?? 'Friend Circle', {
+      groupId: circle.id,
+    });
   };
 
   const handleJoin = () => {
@@ -200,22 +228,55 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
             </View>
           )}
 
-          {tab === 'friends' && circleGroup && (
+          {tab === 'friends' && allCircles.length > 0 && (
             <View
               style={[
                 styles.statusCard,
                 {
                   backgroundColor: cozyColors.friendsSoft,
                   borderColor: cozyColors.friends,
+                  gap: 10,
                 },
               ]}
             >
               <Text style={styles.statusTitle}>
-                🌈 {circleGroup.name || 'Friend Circle'} ({circleMemberCount}/12)
+                🌈 Your Friend Circles ({allCircles.length})
               </Text>
               <Text style={styles.statusSub}>
-                Share an invite code to welcome more friends into your circle.
+                Each circle has its own unique floating animal widget. Tap
+                Invite to share a code for any circle.
               </Text>
+              <View style={styles.circleList}>
+                {allCircles.map((c) => {
+                  const count =
+                    circleMemberCounts[c.id] ??
+                    (c.id === circleGroup?.id ? circleMemberCount : 1);
+                  const av = circleAvatars[c.id];
+                  const emoji = av ? ANIMALS[av.animal].emoji : '🐾';
+                  return (
+                    <View key={c.id} style={styles.circleItemRow}>
+                      <Text style={styles.circleItemEmoji}>{emoji}</Text>
+                      <View style={styles.circleItemInfo}>
+                        <Text style={styles.circleItemName} numberOfLines={1}>
+                          {c.name || 'Friend Circle'}
+                        </Text>
+                        <Text style={styles.circleItemMeta}>
+                          {count}/12 members
+                        </Text>
+                      </View>
+                      <Pressable
+                        disabled={isLoading}
+                        onPress={() => handleInviteExistingCircle(c)}
+                        style={styles.circleInviteChip}
+                      >
+                        <Text style={styles.circleInviteChipText}>
+                          Invite
+                        </Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
             </View>
           )}
 
@@ -230,26 +291,32 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
             <Text style={styles.cardTitle}>
               {tab === 'partner'
                 ? '1. Invite Your Partner'
-                : '1. Create or Invite to Friend Circle'}
+                : allCircles.length > 0
+                  ? '1. Create Another Friend Circle'
+                  : '1. Create a Friend Circle'}
             </Text>
             <Text style={styles.cardSub}>
               {tab === 'partner'
                 ? 'Generate a private 6-character code (expires in 15 min).'
-                : 'Up to 12 friends can share live map pins, battery & group buzzes.'}
+                : 'Up to 12 friends per circle — every circle gets its own distinct floating animal widget!'}
             </Text>
 
-            {tab === 'friends' && !circleGroup && (
+            {tab === 'friends' && (
               <TextInput
                 value={circleName}
                 onChangeText={setCircleName}
-                placeholder="Circle name (e.g. Besties, Roommates)"
+                placeholder={
+                  allCircles.length > 0
+                    ? 'New circle name (e.g. Gaming Squad, Work)'
+                    : 'Circle name (e.g. Besties, Roommates)'
+                }
                 placeholderTextColor={cozyColors.textMuted}
                 maxLength={32}
                 style={styles.textInput}
               />
             )}
 
-            {formattedCode ? (
+            {formattedCode && (
               <View
                 style={[
                   styles.codeShowcase,
@@ -259,7 +326,11 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                   },
                 ]}
               >
-                <Text style={styles.codeLabel}>Your 6-Char Invite Code</Text>
+                <Text style={styles.codeLabel}>
+                  {inviteTargetCircle
+                    ? `Invite Code for ${inviteTargetCircle.name || 'Friend Circle'}`
+                    : 'Your 6-Char Invite Code'}
+                </Text>
                 <Text selectable style={styles.codeValue}>
                   {formattedCode}
                 </Text>
@@ -278,14 +349,22 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                   </Pressable>
                   <Pressable
                     disabled={isLoading}
-                    onPress={handleGenerate}
+                    onPress={() => {
+                      if (inviteTargetCircle) {
+                        handleInviteExistingCircle(inviteTargetCircle);
+                      } else {
+                        handleGenerate();
+                      }
+                    }}
                     style={styles.smallGhostBtn}
                   >
                     <Text style={styles.smallGhostText}>↻ New Code</Text>
                   </Pressable>
                 </View>
               </View>
-            ) : (
+            )}
+
+            {(tab === 'friends' || !formattedCode) && (
               <Pressable
                 disabled={isLoading}
                 onPress={handleGenerate}
@@ -299,7 +378,9 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
                     ? 'Generating...'
                     : tab === 'partner'
                       ? '✨ Generate Partner Code'
-                      : '✨ Generate Circle Code'}
+                      : allCircles.length > 0
+                        ? '✨ Create New Circle'
+                        : '✨ Create Circle & Get Code'}
                 </Text>
               </Pressable>
             )}
@@ -356,7 +437,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
           {onContinueToApp && (
             <Pressable onPress={onContinueToApp} style={styles.skipBtn}>
               <Text style={styles.skipBtnText}>
-                {partnerGroup || circleGroup
+                {partnerGroup || allCircles.length > 0
                   ? 'Go to Dashboard →'
                   : 'Skip for now (Preview Demo Mode) →'}
               </Text>
@@ -426,6 +507,49 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '500',
     color: cozyColors.textSecondary,
+  },
+  circleList: {
+    gap: 8,
+    marginTop: 4,
+  },
+  circleItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: cozyColors.surface,
+    borderRadius: cozyRadii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: cozyColors.border,
+    gap: 10,
+  },
+  circleItemEmoji: {
+    fontSize: 22,
+  },
+  circleItemInfo: {
+    flex: 1,
+    gap: 1,
+  },
+  circleItemName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: cozyColors.text,
+  },
+  circleItemMeta: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: cozyColors.textSecondary,
+  },
+  circleInviteChip: {
+    backgroundColor: cozyColors.friends,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: cozyRadii.pill,
+  },
+  circleInviteChipText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: cozyColors.text,
   },
   errorBanner: {
     backgroundColor: cozyColors.dangerSoft,

@@ -39,6 +39,7 @@ import kotlin.random.Random
  */
 data class BubbleState(
     val bubbleType: String = TYPE_PARTNER,
+    val bubbleId: String = "",
     val visible: Boolean = false,
     val animal: String = "bunny",
     val accentColor: String = "#FFE4EC",
@@ -53,9 +54,11 @@ data class BubbleState(
     val thoughtText: String? = null,
 ) {
     val isCircle: Boolean get() = bubbleType == TYPE_CIRCLE
+    val effectiveKey: String get() = bubbleId.ifBlank { bubbleType }
 
     fun toJson(includeSpeech: Boolean = false): String = JSONObject().apply {
         put("bubbleType", bubbleType)
+        put("bubbleId", effectiveKey)
         put("visible", visible)
         put("animal", animal)
         put("accentColor", accentColor)
@@ -87,8 +90,10 @@ data class BubbleState(
                 if (o.has(key) && !o.isNull(key)) o.optDouble(key).takeIf { !it.isNaN() && !it.isInfinite() } else null
 
             val normalizedType = normalizeType(str("bubbleType"))
+            val parsedId = str("bubbleId") ?: normalizedType
             return BubbleState(
                 bubbleType = normalizedType,
+                bubbleId = parsedId,
                 visible = o.optBoolean("visible", true),
                 animal = str("animal") ?: "bunny",
                 accentColor = str("accentColor") ?: "#FFE4EC",

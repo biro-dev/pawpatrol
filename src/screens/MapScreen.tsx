@@ -18,12 +18,14 @@ import {
   MarkerView,
 } from '@maplibre/maplibre-react-native';
 import {
+  AnimalId,
   DistanceUnit,
   GroupType,
   LocationSnapshot,
   SavedPlace,
   UserProfile,
 } from '../types/models';
+import { getAnimalMeta } from '../constants/animals';
 import {
   cozyColors,
   cozyRadii,
@@ -36,20 +38,30 @@ import { DashboardPerson } from './DashboardScreen';
 
 export type MapFilter = 'all' | 'partner' | 'friends';
 
+export interface MapCircleItem {
+  id: string;
+  name: string;
+  animal: AnimalId;
+  color: string;
+}
+
 export interface MapScreenProps {
   profile: UserProfile;
   myLocation?: LocationSnapshot | null;
   partner?: DashboardPerson | null;
   friends: DashboardPerson[];
+  circles?: MapCircleItem[];
+  friendsByCircle?: Record<string, DashboardPerson[]>;
   savedPlaces?: SavedPlace[];
   partnerGroupId?: string | null;
   circleGroupId?: string | null;
+  circleGroupIds?: string[];
   focusUserId?: string | null;
   onClearFocusUser?: () => void;
   styleUrl?: string;
   onOpenDirections?: (lat: number, lng: number, label: string) => void;
-  onQuickBuzz?: (groupType: GroupType, userId: string) => void;
-  onHoldOpenDashboard?: (tab: 'partner' | 'friends') => void;
+  onQuickBuzz?: (groupType: GroupType, userId: string, groupId?: string) => void;
+  onHoldOpenDashboard?: (tab: 'partner' | 'friends', groupId?: string) => void;
 }
 
 const DEFAULT_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
@@ -72,9 +84,12 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   myLocation = null,
   partner = null,
   friends,
+  circles = [],
+  friendsByCircle,
   savedPlaces = [],
   partnerGroupId = null,
   circleGroupId = null,
+  circleGroupIds,
   focusUserId = null,
   onClearFocusUser,
   styleUrl,
@@ -87,6 +102,9 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   const hasAutoCenteredRef = useRef(false);
   const lastFocusedIdRef = useRef<string | null>(null);
   const [filter, setFilter] = useState<MapFilter>('all');
+  const [selectedCircleFilterId, setSelectedCircleFilterId] = useState<
+    string | 'all'
+  >('all');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(
     focusUserId,
   );
@@ -97,31 +115,109 @@ export const MapScreen: React.FC<MapScreenProps> = ({
     process.env.EXPO_PUBLIC_MAPLIBRE_STYLE_URL ||
     DEFAULT_STYLE_URL;
 
+  const showCircleSubFilter = filter === 'friends' && circles.length > 1;
+
+  // Reset circle sub-filter if selected circle was left/removed
+  useEffect(() => {
+    if (
+      selectedCircleFilterId !== 'all' &&
+      !circles.some((c) => c.id === selectedCircleFilterId)
+    ) {
+      setSelectedCircleFilterId('all');
+    }
+  }, [circles, selectedCircleFilterId]);
+
+  const activeFriendsList = useMemo(() => {
+    const out: Array<{
+      person: DashboardPerson;
+      groupId?: string;
+      circleName?: string;
+    }> = [];
+    const seen = new Set<string>();
+    if (friendsByCircle && circles.length > 0) {
+      const targetCircles =
+        filter === 'friends' && selectedCircleFilterId !== 'all'
+          ? circles.filter((c) => c.id === selectedCircleFilterId)
+          : circles;
+      targetCircles.forEach((c) => {
+        (friendsByCircle[c.id] ?? []).forEach((person) => {
+          if (seen.has(person.userId)) return;
+          seen.add(person.userId);
+          out.push({ person, groupId: c.id, circleName: c.name });
+        });
+      });
+      return out;
+    }
+    friends.forEach((f) => {
+      if (seen.has(f.userId)) return;
+      seen.add(f.userId);
+      out.push({
+        person: f,
+        groupId: circleGroupId ?? undefined,
+        circleName: circles[0]?.name,
+      });
+    });
+    return out;
+  }, [friendsByCircle, circles, filter, selectedCircleFilterId, friends, circleGroupId]);
+
   const visiblePeople = useMemo(() => {
-    const list: Array<{ person: DashboardPerson; groupType: GroupType }> = [];
+    const list: Array<{
+      person: DashboardPerson;
+      groupType: GroupType;
+      groupId?: string;
+      circleName?: string;
+    }> = [];
     const seen = new Set<string>();
     if ((filter === 'all' || filter === 'partner') && partner) {
-      list.push({ person: partner, groupType: 'partner' });
+      list.push({
+        person: partner,
+        groupType: 'partner',
+        groupId: partnerGroupId ?? undefined,
+      });
       seen.add(partner.userId);
     }
     if (filter === 'all' || filter === 'friends') {
-      friends.forEach((f) => {
-        if (filter === 'all' && seen.has(f.userId)) return;
-        list.push({ person: f, groupType: 'circle' });
+      activeFriendsList.forEach((entry) => {
+        if (filter === 'all' && seen.has(entry.person.userId)) return;
+        list.push({
+          person: entry.person,
+          groupType: 'circle',
+          groupId: entry.groupId,
+          circleName: entry.circleName,
+        });
       });
     }
     return list;
-  }, [filter, partner, friends]);
+  }, [filter, partner, partnerGroupId, activeFriendsList]);
 
   const visiblePlaces = useMemo(() => {
     if (filter === 'partner' && partnerGroupId) {
       return savedPlaces.filter((p) => p.groupId === partnerGroupId);
     }
-    if (filter === 'friends' && circleGroupId) {
-      return savedPlaces.filter((p) => p.groupId === circleGroupId);
+    if (filter === 'friends') {
+      if (selectedCircleFilterId !== 'all') {
+        return savedPlaces.filter((p) => p.groupId === selectedCircleFilterId);
+      }
+      const ids =
+        circleGroupIds && circleGroupIds.length > 0
+          ? new Set(circleGroupIds)
+          : circleGroupId
+            ? new Set([circleGroupId])
+            : null;
+      if (ids) {
+        return savedPlaces.filter((p) => ids.has(p.groupId));
+      }
     }
     return savedPlaces;
-  }, [savedPlaces, filter, partnerGroupId, circleGroupId]);
+  }, [savedPlaces, filter, partnerGroupId, circleGroupId, circleGroupIds, selectedCircleFilterId]);
+
+  const selectedCircleMeta = useMemo(
+    () =>
+      selectedCircleFilterId !== 'all'
+        ? circles.find((c) => c.id === selectedCircleFilterId) ?? null
+        : circles[0] ?? null,
+    [circles, selectedCircleFilterId],
+  );
 
   const initialCenter = useMemo<[number, number]>(() => {
     if (myLocation) return [myLocation.lng, myLocation.lat];
@@ -313,12 +409,12 @@ export const MapScreen: React.FC<MapScreenProps> = ({
               name="Me"
               animal={
                 filter === 'friends'
-                  ? profile.friendAvatar.animal
+                  ? (selectedCircleMeta?.animal ?? profile.friendAvatar.animal)
                   : profile.partnerAvatar.animal
               }
               color={
                 filter === 'friends'
-                  ? profile.friendAvatar.color
+                  ? (selectedCircleMeta?.color ?? profile.friendAvatar.color)
                   : profile.partnerAvatar.color
               }
               groupType={filter === 'friends' ? 'circle' : 'partner'}
@@ -331,13 +427,13 @@ export const MapScreen: React.FC<MapScreenProps> = ({
         )}
 
         {/* Partner & Friends Pins */}
-        {visiblePeople.map(({ person, groupType }) => {
+        {visiblePeople.map(({ person, groupType, groupId }) => {
           if (!person.location) return null;
           const isSelected = selectedUserId === person.userId;
 
           return (
             <MarkerView
-              key={`${groupType}-${person.userId}`}
+              key={`${groupType}-${groupId ?? 'g'}-${person.userId}`}
               coordinate={[person.location.lng, person.location.lat]}
               anchor={{ x: 0.5, y: 0.85 }}
             >
@@ -365,6 +461,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                     ? () =>
                         onHoldOpenDashboard(
                           groupType === 'partner' ? 'partner' : 'friends',
+                          groupId,
                         )
                     : undefined
                 }
@@ -422,10 +519,64 @@ export const MapScreen: React.FC<MapScreenProps> = ({
             );
           })}
         </View>
+
+        {showCircleSubFilter && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.circleSubFilterBar}
+          >
+            <Pressable
+              onPress={() => setSelectedCircleFilterId('all')}
+              style={[
+                styles.circleSubPill,
+                selectedCircleFilterId === 'all' && styles.circleSubPillActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.circleSubPillText,
+                  selectedCircleFilterId === 'all' &&
+                    styles.circleSubPillTextActive,
+                ]}
+              >
+                All Circles
+              </Text>
+            </Pressable>
+            {circles.map((c) => {
+              const active = selectedCircleFilterId === c.id;
+              return (
+                <Pressable
+                  key={c.id}
+                  onPress={() => setSelectedCircleFilterId(c.id)}
+                  style={[
+                    styles.circleSubPill,
+                    active && styles.circleSubPillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.circleSubPillText,
+                      active && styles.circleSubPillTextActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {getAnimalMeta(c.animal).emoji} {c.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
       </SafeAreaView>
 
       {/* Right-Side Recenter Controls — safe below top filter bar */}
-      <View style={[styles.recenterCol, { top: insets.top + 66 }]}>
+      <View
+        style={[
+          styles.recenterCol,
+          { top: insets.top + (showCircleSubFilter ? 108 : 66) },
+        ]}
+      >
         <Pressable onPress={handleRecenterMe} style={styles.recenterBtn}>
           <Text style={styles.recenterIcon}>📍</Text>
           <Text style={styles.recenterLabel}>Me</Text>
@@ -506,7 +657,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                 <Text style={styles.selectedMeta}>
                   {selectedEntry.groupType === 'partner'
                     ? '💕 Partner'
-                    : '✨ Friend Circle'}{' '}
+                    : `✨ ${selectedEntry.circleName || 'Friend Circle'}`}{' '}
                   •{' '}
                   {formatDistanceCompact(
                     selectedEntry.person.distanceMeters,
@@ -563,6 +714,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                       onQuickBuzz(
                         selectedEntry.groupType,
                         selectedEntry.person.userId,
+                        selectedEntry.groupId,
                       )
                     }
                     style={[
@@ -709,6 +861,35 @@ const styles = StyleSheet.create({
   },
   filterPillTextActive: {
     color: cozyColors.text,
+    fontWeight: '800',
+  },
+  circleSubFilterBar: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: 8,
+    paddingHorizontal: 4,
+  },
+  circleSubPill: {
+    backgroundColor: cozyColors.surface,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: cozyRadii.pill,
+    borderWidth: 1.5,
+    borderColor: cozyColors.border,
+    ...cozyShadows.soft,
+  },
+  circleSubPillActive: {
+    backgroundColor: cozyColors.friendsSoft,
+    borderColor: cozyColors.friends,
+  },
+  circleSubPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: cozyColors.textSecondary,
+    maxWidth: 130,
+  },
+  circleSubPillTextActive: {
+    color: cozyColors.friendsDeep,
     fontWeight: '800',
   },
   recenterCol: {

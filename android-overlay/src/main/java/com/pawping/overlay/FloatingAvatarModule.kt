@@ -35,8 +35,8 @@ class FloatingAvatarModule(
         private const val TAG = "PawPingOverlayModule"
     }
 
-    private val sink: (String, String) -> Unit = { eventType, bubbleType ->
-        emitOverlayEvent(eventType, bubbleType)
+    private val sink: (String, String, String) -> Unit = { eventType, bubbleType, bubbleId ->
+        emitOverlayEvent(eventType, bubbleType, bubbleId)
     }
 
     override fun getName(): String = NAME
@@ -181,6 +181,11 @@ class FloatingAvatarModule(
 
     @ReactMethod
     fun showSpeechBubble(bubbleType: String, text: String, durationMs: Double, promise: Promise) {
+        showSpeechBubbleForId("", bubbleType, text, durationMs, promise)
+    }
+
+    @ReactMethod
+    fun showSpeechBubbleForId(bubbleId: String, bubbleType: String, text: String, durationMs: Double, promise: Promise) {
         val normalizedType = BubbleState.normalizeType(bubbleType)
         val trimmed = text.trim()
         val resolvedDuration = durationMs.toLong().takeIf { it > 0L } ?: BubbleState.DEFAULT_SPEECH_MS
@@ -194,6 +199,9 @@ class FloatingAvatarModule(
         val intent = Intent(context, FloatingAvatarService::class.java).apply {
             action = FloatingAvatarService.ACTION_SPEECH
             putExtra(FloatingAvatarService.EXTRA_BUBBLE_TYPE, normalizedType)
+            if (bubbleId.isNotBlank()) {
+                putExtra(FloatingAvatarService.EXTRA_BUBBLE_ID, bubbleId.trim())
+            }
             putExtra(FloatingAvatarService.EXTRA_TEXT, trimmed)
             putExtra(FloatingAvatarService.EXTRA_DURATION_MS, resolvedDuration)
         }
@@ -204,7 +212,7 @@ class FloatingAvatarModule(
                 if (running != null) {
                     running.dispatch(intent)
                 } else {
-                    Log.d(TAG, "FloatingAvatarService not active; skipping speech bubble for '$normalizedType'")
+                    Log.d(TAG, "FloatingAvatarService not active; skipping speech bubble for '${bubbleId.ifBlank { normalizedType }}'")
                 }
                 promise.resolve(null)
             } catch (e: Exception) {
@@ -324,19 +332,23 @@ class FloatingAvatarModule(
         }
     }
 
-    private fun emitOverlayEvent(eventType: String, bubbleType: String) {
+    private fun emitOverlayEvent(eventType: String, bubbleType: String, bubbleId: String) {
         val context = reactApplicationContext
         if (!context.hasActiveReactInstance()) return
         try {
             val payload = Arguments.createMap().apply {
                 putString("event", eventType)
                 putString("bubbleType", bubbleType)
+                putString("bubbleId", bubbleId)
+                if (bubbleId.startsWith("circle:")) {
+                    putString("groupId", bubbleId.removePrefix("circle:"))
+                }
             }
             context
                 .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit(EVENT_OVERLAY, payload)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed emitting overlay event '$eventType' for '$bubbleType'", e)
+            Log.w(TAG, "Failed emitting overlay event '$eventType' for '$bubbleId'", e)
         }
     }
 }

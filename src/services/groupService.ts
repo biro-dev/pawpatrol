@@ -7,7 +7,7 @@ import {
   subscribeToTable,
   writeJSON,
 } from '../config/supabase';
-import type { Group, GroupMember, GroupType, InviteCode, UserProfile, UserStatus } from '../types/models';
+import type { AnimalId, AvatarConfig, Group, GroupMember, GroupType, InviteCode, UserProfile, UserStatus } from '../types/models';
 import {
   DEMO_FRIEND_IDS,
   DEMO_PARTNER_ID,
@@ -217,9 +217,14 @@ export async function getPartnerGroup(): Promise<Group | null> {
   return (await fetchMyGroups()).find((g) => g.type === 'partner') ?? null;
 }
 
-/** The user's Friend Circle group (first one). */
+/** All of the user's Friend Circle groups (ordered oldest first). */
+export async function getCircleGroups(): Promise<Group[]> {
+  return (await fetchMyGroups()).filter((g) => g.type === 'circle');
+}
+
+/** The user's first Friend Circle group (for legacy callers). */
 export async function getCircleGroup(): Promise<Group | null> {
-  return (await fetchMyGroups()).find((g) => g.type === 'circle') ?? null;
+  return (await getCircleGroups())[0] ?? null;
 }
 
 export async function fetchGroupMembers(groupId: string): Promise<GroupMember[]> {
@@ -229,19 +234,60 @@ export async function fetchGroupMembers(groupId: string): Promise<GroupMember[]>
   } else {
     const { data, error } = await getSupabase()
       .from('group_members')
-      .select('group_id, user_id, joined_at')
+      .select('group_id, user_id, joined_at, avatar_animal, avatar_color')
       .eq('group_id', groupId)
       .order('joined_at', { ascending: true });
     if (error) throw toGroupError(error);
-    members = ((data ?? []) as { group_id: string; user_id: string; joined_at: string }[]).map((r) => ({
+    members = (
+      (data ?? []) as {
+        group_id: string;
+        user_id: string;
+        joined_at: string;
+        avatar_animal?: AnimalId | null;
+        avatar_color?: string | null;
+      }[]
+    ).map((r) => ({
       groupId: r.group_id,
       userId: r.user_id,
       joinedAt: r.joined_at,
+      avatarAnimal: r.avatar_animal ?? null,
+      avatarColor: r.avatar_color ?? null,
     }));
   }
   const profiles = await fetchProfiles(members.map((m) => m.userId));
   const byId = new Map<string, UserProfile>(profiles.map((p) => [p.id, p]));
   return members.map((m) => ({ ...m, profile: byId.get(m.userId) }));
+}
+
+/** Update the current user's distinct animal mascot for a specific Friend Circle. */
+export async function updateMyCircleAvatar(
+  groupId: string,
+  avatar: AvatarConfig,
+): Promise<void> {
+  const uid = await getCurrentUserId();
+  if (!uid) throw new GroupError('not_authenticated');
+
+  if (!isSupabaseConfigured()) {
+    const state = await loadDemo();
+    state.members = state.members.map((m) =>
+      m.groupId === groupId && m.userId === uid
+        ? { ...m, avatarAnimal: avatar.animal, avatarColor: avatar.color }
+        : m,
+    );
+    await saveDemo(state);
+    demoChanged.emit({ groupId });
+    return;
+  }
+
+  const { error } = await getSupabase()
+    .from('group_members')
+    .update({
+      avatar_animal: avatar.animal,
+      avatar_color: avatar.color,
+    })
+    .eq('group_id', groupId)
+    .eq('user_id', uid);
+  if (error) throw toGroupError(error);
 }
 
 export interface GroupWithInvite {
@@ -353,15 +399,26 @@ export async function redeemInviteCode(rawCode: string): Promise<Group> {
       return (await loadDemo()).groups.find((g) => g.id === own.groupId) as Group;
     }
 
-    const demoType: GroupType | null = code === 'DEMOPT' ? 'partner' : code === 'DEMOCR' ? 'circle' : null;
+    const demoType: GroupType | null =
+      code === 'DEMOPT'
+        ? 'partner'
+        : code === 'DEMOCR' || code === 'DEMOC2'
+          ? 'circle'
+          : null;
     if (!demoType) throw new GroupError('invalid_code');
-    if (state.groups.some((g) => g.type === demoType && state.members.some((m) => m.groupId === g.id && m.userId === uid))) {
-      throw new GroupError(demoType === 'partner' ? 'already_paired' : 'already_member');
+    if (
+      demoType === 'partner' &&
+      state.groups.some((g) => g.type === 'partner' && state.members.some((m) => m.groupId === g.id && m.userId === uid))
+    ) {
+      throw new GroupError('already_paired');
     }
+    const existingCircles = state.groups.filter(
+      (g) => g.type === 'circle' && state.members.some((m) => m.groupId === g.id && m.userId === uid),
+    ).length;
     const group: Group = {
       id: generateId(),
       type: demoType,
-      name: demoType === 'circle' ? 'Demo Circle' : null,
+      name: demoType === 'circle' ? (existingCircles === 0 ? 'Demo Circle' : `Demo Circle ${existingCircles + 1}`) : null,
       maxMembers: MAX_MEMBERS[demoType],
       createdBy: uid,
       createdAt: new Date().toISOString(),
