@@ -56,7 +56,10 @@ import type {
   UserStatus,
 } from './src/types/models';
 import { ANIMAL_LIST, ANIMALS } from './src/constants/animals';
-import type { QuickStatusPreset } from './src/constants/presets';
+import {
+  inferEmotionFromStatus,
+  type QuickStatusPreset,
+} from './src/constants/presets';
 import { cozyColors } from './src/theme/cozyTheme';
 import {
   buildGoogleMapsDirectionsUrl,
@@ -565,21 +568,36 @@ function deriveReaction(
   status: UserStatus | null | undefined = null,
 ): AvatarReaction {
   if (activeSpeech?.reason === 'buzz') {
-    return activeSpeech.text.includes('SOS') || activeSpeech.emoji === '🚨'
-      ? 'sos'
-      : 'buzzed';
+    if (activeSpeech.text.includes('SOS') || activeSpeech.emoji === '🚨') {
+      return 'sos';
+    }
+    if (
+      activeSpeech.emoji === '💗' ||
+      activeSpeech.text.toLowerCase().includes('thinking of you')
+    ) {
+      return 'love';
+    }
+    return 'buzzed';
   }
-  if (!loc) return 'idle';
+  const statusEmotion = inferEmotionFromStatus(status);
+  if (!loc) return statusEmotion ?? 'idle';
   if (stale || loc.movementState === 'sleeping') return 'sleepy';
   if (loc.movementState === 'driving') return 'driving';
   if (loc.movementState === 'running') return 'running';
   if (loc.movementState === 'walking') return 'walking';
-  if (
-    loc.movementState === 'gaming' ||
-    ((loc.movementState === 'stationary' || loc.movementState === 'using_phone') &&
-      (status?.presetKey === 'gaming' || status?.emoji === '🎮'))
-  ) {
+  if (loc.movementState === 'gaming' || statusEmotion === 'gaming') {
     return 'gaming';
+  }
+  if (statusEmotion) {
+    return statusEmotion;
+  }
+  if (
+    typeof loc.batteryLevel === 'number' &&
+    loc.batteryLevel <= 15 &&
+    !loc.isCharging &&
+    loc.movementState === 'stationary'
+  ) {
+    return 'sad';
   }
   if (loc.movementState === 'using_phone') return 'using_phone';
   return 'idle';
@@ -1959,11 +1977,16 @@ export default function App() {
 
     // Update each Friend Circle's own independent floating animal widget
     const reactionPriority: Record<AvatarReaction, number> = {
-      sos: 7,
+      sos: 8,
+      love: 7,
       buzzed: 6,
+      angry: 6,
+      sad: 5,
+      shy: 5,
       driving: 5,
       running: 4,
       walking: 3,
+      working: 3,
       gaming: 2,
       using_phone: 1,
       tap_happy: 1,

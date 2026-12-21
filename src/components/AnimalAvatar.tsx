@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { AnimalId, AvatarReaction, GroupType } from '../types/models';
-import { getAnimalMeta, getMascotSprite } from '../constants/animals';
+import { getAnimalMeta, getMascotSprite, MascotPose } from '../constants/animals';
 import { cozyColors, cozyShadows } from '../theme/cozyTheme';
 
 export interface AnimalAvatarProps {
@@ -40,29 +40,48 @@ interface ReactionBadgeSpec {
 }
 
 function getReactionBadge(reaction: AvatarReaction): ReactionBadgeSpec | null {
+  // Only show urgent SOS badge — let the mascot's own face & expression show emotions cleanly!
+  if (reaction === 'sos') {
+    return { text: '🆘', bg: cozyColors.danger, textColor: '#FFFFFF' };
+  }
+  return null;
+}
+
+function resolveInAppMascotPose(
+  reaction: AvatarReaction,
+  isHappyTap: boolean,
+): MascotPose {
+  if (isHappyTap || reaction === 'tap_happy' || reaction === 'buzzed') {
+    return 'happy';
+  }
   switch (reaction) {
     case 'sleepy':
-      return { text: 'zZz', bg: cozyColors.lavenderSoft, textColor: '#6B52B5' };
-    case 'walking':
-      return { text: '🚶', bg: cozyColors.friendsSoft, textColor: cozyColors.friendsDeep };
-    case 'running':
-      return { text: '🏃', bg: cozyColors.partnerSoft, textColor: cozyColors.partnerDeep };
-    case 'driving':
-      return { text: '🚗', bg: cozyColors.friendsSkySoft, textColor: '#3B78C4' };
-    case 'gaming':
-      return { text: '🎮', bg: cozyColors.lavenderSoft, textColor: '#6B52B5' };
-    case 'using_phone':
-      return { text: '📱', bg: cozyColors.friendsSkySoft, textColor: '#3B78C4' };
+      return 'sleep';
+    case 'love':
+      return 'love';
+    case 'sad':
     case 'low_battery':
-      return { text: '💧', bg: cozyColors.warningSoft, textColor: '#B56B14' };
-    case 'charging':
-      return { text: '⚡', bg: cozyColors.butterSoft, textColor: '#A16E00' };
-    case 'buzzed':
-      return { text: '💗', bg: cozyColors.partnerSoft, textColor: cozyColors.partnerDeep };
+      return 'sad';
+    case 'angry':
+      return 'angry';
+    case 'shy':
+      return 'shy';
     case 'sos':
-      return { text: '🆘', bg: cozyColors.danger, textColor: '#FFFFFF' };
+      return 'surprised';
+    case 'using_phone':
+      return 'phone';
+    case 'gaming':
+      return 'gaming';
+    case 'driving':
+      return 'driving';
+    case 'walking':
+      return 'walking';
+    case 'running':
+      return 'running';
+    case 'working':
+      return 'working';
     default:
-      return null;
+      return 'idle';
   }
 }
 
@@ -468,18 +487,18 @@ export const AnimalAvatar: React.FC<AnimalAvatarProps> = React.memo(({
           <Image
             source={getMascotSprite(
               animal,
-              isHappyTap || reaction === 'tap_happy' || reaction === 'buzzed',
+              resolveInAppMascotPose(reaction, isHappyTap),
             )}
             style={{
-              width: Math.round(size * 0.9),
-              height: Math.round(size * 0.9),
+              width: Math.round(size * 0.92),
+              height: Math.round(size * 0.92),
             }}
             resizeMode="contain"
           />
         </View>
       </Animated.View>
 
-      {/* Reaction badge (top-right) */}
+      {/* Urgent SOS badge only (expressions & emotions are shown directly on the mascot's face) */}
       {badge && (
         <View
           pointerEvents="none"
@@ -501,23 +520,6 @@ export const AnimalAvatar: React.FC<AnimalAvatarProps> = React.memo(({
           >
             {badge.text}
           </Text>
-        </View>
-      )}
-
-      {/* Optional mood emoji badge (top-left) */}
-      {!!moodEmoji && (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.moodBadge,
-            {
-              width: Math.max(20, size * 0.32),
-              height: Math.max(20, size * 0.32),
-              borderRadius: Math.max(10, size * 0.16),
-            },
-          ]}
-        >
-          <Text style={{ fontSize: badgeFontSize }}>{moodEmoji}</Text>
         </View>
       )}
 

@@ -1414,6 +1414,7 @@ class FloatingAvatarService : Service() {
         var thoughtText: String? = null
         var moodEmoji: String? = null
         var presetKey: String? = null
+        var statusMsg: String? = null
         var statusFetched = false
 
         if (statusResp.first in 200..299 && statusResp.second.isNotEmpty()) {
@@ -1426,19 +1427,24 @@ class FloatingAvatarService : Service() {
                 if (active) {
                     presetKey = if (row.isNull("preset_key")) null else row.optString("preset_key", "").trim().takeIf { it.isNotEmpty() }
                     moodEmoji = if (row.isNull("emoji")) null else row.optString("emoji", "").trim().takeIf { it.isNotEmpty() }
-                    val msg = if (row.isNull("message")) null else row.optString("message", "").trim().takeIf { it.isNotEmpty() }
-                    val joined = listOfNotNull(moodEmoji, msg).joinToString(" ").trim()
+                    statusMsg = if (row.isNull("message")) null else row.optString("message", "").trim().takeIf { it.isNotEmpty() }
+                    val joined = listOfNotNull(moodEmoji, statusMsg).joinToString(" ").trim()
                     if (joined.isNotEmpty()) thoughtText = joined.take(80)
                 }
             }
         }
+
+        val statusEmotion = inferStatusEmotion(presetKey, moodEmoji, statusMsg)
+        val lowBatSad = newBattery != null && newBattery <= 15 && newCharging != true && rawMovement == "stationary"
 
         val resolvedReaction: String? = when {
             isStale || rawMovement == "sleeping" -> "sleepy"
             rawMovement == "driving" -> "driving"
             rawMovement == "running" -> "running"
             rawMovement == "walking" -> "walking"
-            rawMovement == "gaming" || ((rawMovement == "stationary" || rawMovement == "using_phone") && (presetKey == "gaming" || moodEmoji == "\uD83C\uDFAE")) -> "gaming"
+            rawMovement == "gaming" || statusEmotion == "gaming" -> "gaming"
+            statusEmotion != null -> statusEmotion
+            lowBatSad -> "sad"
             rawMovement == "using_phone" -> "using_phone"
             rawMovement != null -> "idle"
             else -> null
@@ -1463,6 +1469,36 @@ class FloatingAvatarService : Service() {
                 partnerHolder.view.applyState(updated)
             }
         }
+    }
+
+    private fun inferStatusEmotion(presetKey: String?, emoji: String?, msg: String?): String? {
+        val p = presetKey?.lowercase(Locale.ROOT).orEmpty()
+        val e = emoji.orEmpty()
+        val m = msg?.lowercase(Locale.ROOT).orEmpty()
+        if (p == "in_love") return "love"
+        if (p == "miss_you") return "sad"
+        if (p == "grumpy") return "angry"
+        if (p == "feeling_shy") return "shy"
+        if (p == "working" || p == "busy_right_now") return "working"
+        if (p == "gaming") return "gaming"
+        if (p == "sleepy") return "sleepy"
+
+        if (e.contains("\uD83E\uDD70") || e.contains("\uD83D\uDE0D") || e.contains("❤") || e.contains("\uD83D\uDC95") || e.contains("\uD83D\uDC96") || e.contains("\uD83D\uDC97") || e.contains("\uD83D\uDC8C")) return "love"
+        if (e.contains("\uD83D\uDE22") || e.contains("\uD83E\uDD7A") || e.contains("\uD83D\uDE2D") || e.contains("\uD83D\uDE14") || e.contains("\uD83D\uDC94")) return "sad"
+        if (e.contains("\uD83D\uDE20") || e.contains("\uD83D\uDE24") || e.contains("\uD83D\uDE21") || e.contains("\uD83D\uDCA2")) return "angry"
+        if (e.contains("\uD83D\uDE33") || e.contains("\uD83E\uDEE3") || e.contains("\uD83D\uDE48")) return "shy"
+        if (e.contains("\uD83D\uDCBB") || e.contains("\uD83D\uDCBC") || e.contains("\uD83D\uDCDA")) return "working"
+        if (e.contains("\uD83C\uDFAE") || e.contains("\uD83D\uDD79")) return "gaming"
+        if (e.contains("\uD83D\uDE34") || e.contains("\uD83D\uDCA4") || e.contains("\uD83E\uDD71")) return "sleepy"
+
+        if (m.contains("love") || m.contains("kiss") || m.contains("heart")) return "love"
+        if (m.contains("sad") || m.contains("miss") || m.contains("lonely") || m.contains("cry")) return "sad"
+        if (m.contains("angry") || m.contains("mad") || m.contains("hangry") || m.contains("grumpy")) return "angry"
+        if (m.contains("shy") || m.contains("blush")) return "shy"
+        if (m.contains("work") || m.contains("study") || m.contains("meeting") || m.contains("office") || m.contains("busy")) return "working"
+        if (m.contains("game") || m.contains("gaming")) return "gaming"
+        if (m.contains("sleep") || m.contains("nap") || m.contains("tired") || m.contains("goodnight")) return "sleepy"
+        return null
     }
 
     private fun refreshSupabaseTokenLocked(

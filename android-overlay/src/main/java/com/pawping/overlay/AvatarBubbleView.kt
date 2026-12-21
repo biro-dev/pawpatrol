@@ -140,7 +140,37 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private enum class EyeStyle { NORMAL, HAPPY, CLOSED, BLINK, EXCITED, WORRIED, TIRED }
 
-    private enum class IdleGesture { NONE, LOOK_AROUND, WIGGLE, HAPPY_HOP, WAVE_PAW, COZY_STRETCH }
+    private enum class MascotPose(val key: String) {
+        IDLE("idle"),
+        HAPPY("happy"),
+        SLEEP("sleep"),
+        BLINK("blink"),
+        SURPRISED("surprised"),
+        SHY("shy"),
+        LOVE("love"),
+        SAD("sad"),
+        ANGRY("angry"),
+        YAWN("yawn"),
+        PHONE("phone"),
+        GAMING("gaming"),
+        DRIVING("driving"),
+        WALKING("walking"),
+        RUNNING("running"),
+        WORKING("working"),
+    }
+
+    private enum class IdleGesture {
+        NONE,
+        SIP_BOBA,
+        EAT_SNACK,
+        LISTEN_MUSIC,
+        CHASE_BUTTERFLY,
+        JUGGLE_STARS,
+        YAWN_STRETCH,
+        CATNAP,
+        SHY_GIGGLE,
+        HAPPY_HOP,
+    }
 
     private class Palette(val fur: Int, val inner: Int, val muzzle: Int, val dark: Int)
 
@@ -285,7 +315,7 @@ class AvatarBubbleView(context: Context) : View(context) {
             if (isAttachedToWindow && tapElapsedMs < 0f && !isDragging && allowIdle && state.reaction != "sos") {
                 playRandomIdleGesture()
             }
-            postDelayed(this, 3500L + Random.nextLong(3000L))
+            postDelayed(this, 3800L + Random.nextLong(3200L))
         }
     }
 
@@ -656,19 +686,27 @@ class AvatarBubbleView(context: Context) : View(context) {
     private fun playRandomIdleGesture() {
         gestureAnimator?.cancel()
         val choices = arrayOf(
-            IdleGesture.LOOK_AROUND,
-            IdleGesture.WIGGLE,
+            IdleGesture.SIP_BOBA,
+            IdleGesture.EAT_SNACK,
+            IdleGesture.LISTEN_MUSIC,
+            IdleGesture.CHASE_BUTTERFLY,
+            IdleGesture.JUGGLE_STARS,
+            IdleGesture.YAWN_STRETCH,
+            IdleGesture.CATNAP,
+            IdleGesture.SHY_GIGGLE,
             IdleGesture.HAPPY_HOP,
-            IdleGesture.WAVE_PAW,
-            IdleGesture.COZY_STRETCH,
         )
         activeGesture = choices[Random.nextInt(choices.size)]
         val dur = when (activeGesture) {
-            IdleGesture.LOOK_AROUND -> 1850L
-            IdleGesture.WAVE_PAW -> 1550L
-            IdleGesture.COZY_STRETCH -> 1500L
-            IdleGesture.HAPPY_HOP -> 1050L
-            IdleGesture.WIGGLE -> 950L
+            IdleGesture.CATNAP -> 4600L
+            IdleGesture.LISTEN_MUSIC -> 4400L
+            IdleGesture.CHASE_BUTTERFLY -> 4000L
+            IdleGesture.SIP_BOBA -> 3600L
+            IdleGesture.EAT_SNACK -> 3400L
+            IdleGesture.JUGGLE_STARS -> 3400L
+            IdleGesture.YAWN_STRETCH -> 2900L
+            IdleGesture.SHY_GIGGLE -> 2200L
+            IdleGesture.HAPPY_HOP -> 1300L
             IdleGesture.NONE -> 0L
         }
         gestureAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -691,6 +729,66 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
+    private fun resolveMascotPose(allowIdleGesture: Boolean): MascotPose {
+        // 1. Immediate interactive states (tap / being dragged)
+        if (tapElapsedMs >= 0f) return MascotPose.HAPPY
+        if (isDragging) return MascotPose.SURPRISED
+
+        // 2. Reaction-driven expressions & emotions
+        when (state.reaction) {
+            "sos" -> return MascotPose.SURPRISED
+            "tap_happy", "buzzed" -> return MascotPose.HAPPY
+            "love" -> return MascotPose.LOVE
+            "sad", "low_battery" -> return MascotPose.SAD
+            "angry" -> return MascotPose.ANGRY
+            "shy" -> return MascotPose.SHY
+            "sleepy" -> return MascotPose.SLEEP
+            "driving" -> return MascotPose.DRIVING
+            "running" -> return MascotPose.RUNNING
+            "walking" -> return MascotPose.WALKING
+            "gaming" -> return if (loopT > 0.86f && loopT < 0.94f) MascotPose.SURPRISED else MascotPose.GAMING
+            "using_phone" -> return if (blinking) MascotPose.BLINK else MascotPose.PHONE
+            "working" -> return if (blinking) MascotPose.BLINK else MascotPose.WORKING
+        }
+
+        // 3. Autonomous idle mini-activities (dynamic facial expression choreography!)
+        if (allowIdleGesture && activeGesture != IdleGesture.NONE) {
+            val g = gestureT.coerceIn(0f, 1f)
+            return when (activeGesture) {
+                IdleGesture.SIP_BOBA -> when {
+                    g < 0.22f -> MascotPose.IDLE
+                    g < 0.70f -> MascotPose.BLINK
+                    else -> MascotPose.HAPPY
+                }
+                IdleGesture.EAT_SNACK -> when {
+                    g > 0.78f -> MascotPose.HAPPY
+                    ((g * 10f).toInt() % 2 == 1) -> MascotPose.BLINK
+                    else -> MascotPose.IDLE
+                }
+                IdleGesture.LISTEN_MUSIC -> if (sin(g * (2 * PI).toFloat() * 2f) >= -0.25f) MascotPose.BLINK else MascotPose.IDLE
+                IdleGesture.CHASE_BUTTERFLY -> when {
+                    g < 0.42f -> MascotPose.WALKING
+                    g < 0.65f -> MascotPose.SURPRISED
+                    else -> MascotPose.HAPPY
+                }
+                IdleGesture.JUGGLE_STARS -> if (g > 0.72f) MascotPose.HAPPY else MascotPose.GAMING
+                IdleGesture.YAWN_STRETCH -> if (g in 0.14f..0.78f) MascotPose.YAWN else MascotPose.BLINK
+                IdleGesture.CATNAP -> when {
+                    g < 0.82f -> MascotPose.SLEEP
+                    g < 0.94f -> MascotPose.SURPRISED
+                    else -> MascotPose.IDLE
+                }
+                IdleGesture.SHY_GIGGLE -> MascotPose.SHY
+                IdleGesture.HAPPY_HOP -> MascotPose.HAPPY
+                IdleGesture.NONE -> MascotPose.IDLE
+            }
+        }
+
+        // 4. Natural blinking so the pet never stares unblinkingly!
+        if (blinking) return MascotPose.BLINK
+        return MascotPose.IDLE
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val bx = boxLeftInView.toFloat()
@@ -710,14 +808,17 @@ class AvatarBubbleView(context: Context) : View(context) {
         var tailWag = sin(loopT * twoPi * 2f) * 14f
 
         val partnerAction = if (!state.isCircle && !isDragging && tapElapsedMs < 0f) state.reaction else null
+        val allowIdleGesture = partnerAction == null || partnerAction == "idle"
+        val resolvedPose = resolveMascotPose(allowIdleGesture)
+        val isLyingDown = resolvedPose == MascotPose.SLEEP
 
         // Base breathing & reaction motion (in-place, no roaming)
         if (isDragging) {
-            // Gently lifted & playfully swaying while held by the user
-            val sway = sin(loopT * twoPi * 2f)
-            offY = -dp(3.5f)
-            rot = 6.5f * sway
-            headTilt = -3.5f * sway
+            // Gently lifted & startled playful sway while carried by the user
+            val sway = sin(loopT * twoPi * 2.5f)
+            offY = -dp(4.5f)
+            rot = 8.0f * sway
+            headTilt = -4.0f * sway
             tailWag = sin(loopT * twoPi * 4f) * 20f
             earBob = sin(loopT * twoPi * 2f) * 5.5f
         } else {
@@ -727,7 +828,7 @@ class AvatarBubbleView(context: Context) : View(context) {
                     val step = abs(sin(pace))
                     offY = -dp(4.2f) * step
                     offX = dp(1.8f) * sin(pace)
-                    rot = if (!state.isCircle) 9f + 4.5f * sin(pace) else 4.5f * sin(pace)
+                    rot = if (!state.isCircle) 8.5f + 4.5f * sin(pace) else 4.5f * sin(pace)
                     scaleX = if (!state.isCircle) 1.07f + 0.04f * step else 1f
                     scaleY = if (!state.isCircle) 0.92f - 0.03f * step else 1f
                     tailWag = sin(pace) * 24f
@@ -737,9 +838,9 @@ class AvatarBubbleView(context: Context) : View(context) {
                     val step = abs(sin(pace))
                     offY = -dp(2.6f) * step
                     offX = dp(1.2f) * sin(pace)
-                    rot = if (!state.isCircle) 6.5f + 3.5f * sin(pace) else 3.5f * sin(pace)
-                    scaleX = if (!state.isCircle) 1.05f + 0.03f * step else 1f
-                    scaleY = if (!state.isCircle) 0.94f - 0.025f * step else 1f
+                    rot = if (!state.isCircle) 5.5f + 3.2f * sin(pace) else 3.5f * sin(pace)
+                    scaleX = if (!state.isCircle) 1.04f + 0.025f * step else 1f
+                    scaleY = if (!state.isCircle) 0.95f - 0.02f * step else 1f
                     tailWag = sin(pace) * 18f
                 }
                 "driving" -> {
@@ -750,14 +851,21 @@ class AvatarBubbleView(context: Context) : View(context) {
                     } else {
                         -dp(0.6f) * abs(sin(loopT * twoPi * 6f))
                     }
-                    rot = if (!state.isCircle) 4.2f + 1.8f * sin(pedal) else 0f
+                    rot = if (!state.isCircle) 3.8f + 1.8f * sin(pedal) else 0f
                 }
                 "using_phone" -> {
                     val breath = sin(loopT * twoPi)
                     scaleX = 1f + 0.02f * breath
                     scaleY = 1f - 0.02f * breath
                     offY = dp(0.6f) * breath
-                    headTilt = 3.5f + 1.8f * sin(loopT * twoPi * 1.5f)
+                    headTilt = 2.8f + 1.4f * sin(loopT * twoPi * 1.5f)
+                }
+                "working" -> {
+                    val typeBeat = sin(loopT * twoPi * 3.5f)
+                    scaleX = 1f + 0.015f * sin(loopT * twoPi)
+                    scaleY = 1f - 0.015f * sin(loopT * twoPi)
+                    offY = dp(0.5f) * abs(typeBeat)
+                    rot = 1.6f * typeBeat
                 }
                 "gaming" -> {
                     val focus = sin(loopT * twoPi * 4f)
@@ -765,68 +873,126 @@ class AvatarBubbleView(context: Context) : View(context) {
                     offY = -dp(1.2f) * abs(focus)
                     headTilt = 2.5f * focus
                 }
+                "love" -> {
+                    val sway = sin(loopT * twoPi * 1.2f)
+                    rot = 5.0f * sway
+                    offY = -dp(1.4f) * abs(sway)
+                    scaleX = 1f + 0.03f * sin(loopT * twoPi * 2f)
+                    scaleY = 1f - 0.025f * sin(loopT * twoPi * 2f)
+                }
+                "sad", "low_battery" -> {
+                    val sigh = sin(loopT * twoPi * 0.8f)
+                    scaleX = 1.03f + 0.025f * sigh
+                    scaleY = 0.94f - 0.025f * sigh
+                    offY = dp(2.4f) + dp(1.1f) * sigh
+                    rot = -2.2f
+                }
+                "angry" -> {
+                    val puff = sin(loopT * twoPi * 5f)
+                    offX = dp(1.1f) * puff
+                    scaleX = 1.04f + 0.03f * abs(puff)
+                    scaleY = 0.96f - 0.02f * abs(puff)
+                    rot = 2.5f * puff
+                }
+                "shy" -> {
+                    val wiggle = sin(loopT * twoPi * 1.8f)
+                    rot = 5.5f * wiggle
+                    scaleX = 0.98f + 0.02f * abs(wiggle)
+                    scaleY = 1.01f - 0.015f * abs(wiggle)
+                }
                 "buzzed" -> {
                     rot = 6.5f * sin(loopT * twoPi * 5f)
                     tailWag = sin(loopT * twoPi * 5f) * 24f
                 }
                 "sos" -> {
-                    rot = 4f * sin(loopT * twoPi * 6f)
-                    offY = -dp(1.2f) * abs(sin(loopT * twoPi * 6f))
+                    rot = 4.5f * sin(loopT * twoPi * 6f)
+                    offY = -dp(1.6f) * abs(sin(loopT * twoPi * 6f))
                 }
                 "sleepy" -> {
-                    val breath = sin(loopT * twoPi)
-                    scaleX = 1f + 0.04f * breath
-                    scaleY = 1f - 0.035f * breath
-                    offY = dp(1.4f) * breath
-                    headTilt = 5f + 2.5f * breath
-                    tailWag = sin(loopT * twoPi) * 4f
+                    // Slow, peaceful lying-down belly breathing (no upright tilting!)
+                    val breath = sin(loopT * twoPi * 0.7f)
+                    scaleX = 1.02f + 0.032f * breath
+                    scaleY = 0.98f - 0.042f * breath
+                    offY = dp(5.5f) + dp(0.8f) * breath
+                    rot = 0f
+                    headTilt = 0f
                 }
                 else -> {
                     val breath = sin(loopT * twoPi)
-                    scaleX = 1f + 0.025f * breath
-                    scaleY = 1f - 0.024f * breath
+                    scaleX = 1f + 0.024f * breath
+                    scaleY = 1f - 0.022f * breath
                     offY = dp(0.8f) * breath
-                    headTilt = 2.2f * sin(loopT * twoPi * 0.5f)
+                    headTilt = 2.0f * sin(loopT * twoPi * 0.5f)
                 }
             }
         }
 
-        // Layer spontaneous idle gestures (only when seated/chilling and not tapping)
-        val allowIdleGesture = partnerAction == null || partnerAction == "idle"
+        // Layer autonomous idle mini-activity motions
         if (!isDragging && tapElapsedMs < 0f && allowIdleGesture && activeGesture != IdleGesture.NONE) {
             val g = gestureT.coerceIn(0f, 1f)
             val env = sin(g * PI.toFloat())
             when (activeGesture) {
-                IdleGesture.LOOK_AROUND -> {
-                    headTilt += 9f * sin(g * twoPi) * env
+                IdleGesture.SIP_BOBA -> {
+                    val sip = sin(g * twoPi * 2f) * env
+                    rot += -3.5f * env + 2.0f * sip
+                    scaleY *= 1f + 0.03f * sin(g * twoPi * 3f) * env
                 }
-                IdleGesture.WIGGLE -> {
-                    val shake = sin(g * twoPi * 3f) * env
-                    rot += 8f * shake
-                    headTilt += 7f * shake
-                    earBob += 10f * shake
-                    tailWag += 20f * shake
-                    offY -= dp(1.5f) * env
+                IdleGesture.EAT_SNACK -> {
+                    val chew = abs(sin(g * twoPi * 5f)) * env
+                    scaleX *= 1f + 0.055f * chew
+                    scaleY *= 1f - 0.045f * chew
+                    offY += dp(0.9f) * chew
+                }
+                IdleGesture.LISTEN_MUSIC -> {
+                    val beat = sin(g * twoPi * 4f) * env
+                    rot += 6.5f * beat
+                    offY -= dp(2.6f) * abs(beat)
+                }
+                IdleGesture.CHASE_BUTTERFLY -> {
+                    if (g < 0.65f) {
+                        rot += 7.5f * sin(g * twoPi * 2f)
+                        offX += dp(2.2f) * sin(g * twoPi * 1.5f)
+                    } else {
+                        val hop = abs(sin((g - 0.65f) / 0.35f * PI.toFloat()))
+                        offY -= dp(9.0f) * hop
+                        scaleY *= 1f + 0.08f * hop
+                    }
+                }
+                IdleGesture.JUGGLE_STARS -> {
+                    val sway = sin(g * twoPi * 3f) * env
+                    rot += 4.5f * sway
+                    offY -= dp(1.8f) * abs(sway)
+                }
+                IdleGesture.YAWN_STRETCH -> {
+                    scaleX *= 1f + 0.09f * env
+                    scaleY *= 1f - 0.07f * env
+                    offY += dp(2.0f) * env
+                }
+                IdleGesture.CATNAP -> {
+                    if (g < 0.82f) {
+                        val napBreath = sin(g * twoPi * 2f)
+                        scaleX *= 1.02f + 0.03f * napBreath
+                        scaleY *= 0.98f - 0.04f * napBreath
+                        offY += dp(5.0f)
+                        rot = 0f
+                        headTilt = 0f
+                    } else {
+                        // Cute startled wake-up hop!
+                        val wake = sin(((g - 0.82f) / 0.18f) * PI.toFloat())
+                        offY -= dp(7.0f) * wake
+                        scaleY *= 1f + 0.09f * wake
+                    }
+                }
+                IdleGesture.SHY_GIGGLE -> {
+                    val shySway = sin(g * twoPi * 2.5f) * env
+                    rot += 7.0f * shySway
+                    offX += dp(1.2f) * shySway
                 }
                 IdleGesture.HAPPY_HOP -> {
                     val hop = abs(sin(g * twoPi))
                     offY -= dp(8.5f) * hop
                     scaleY *= 1f + 0.09f * hop
                     scaleX *= 1f - 0.06f * hop
-                    earBob += 8f * hop
-                    tailWag += 22f * sin(g * twoPi * 2f)
-                }
-                IdleGesture.WAVE_PAW -> {
-                    rot += -4.5f * env
-                    headTilt += -4f * env
-                    offY -= dp(1.2f) * env
-                    tailWag += 16f * sin(g * twoPi * 2f) * env
-                }
-                IdleGesture.COZY_STRETCH -> {
-                    scaleX *= 1f + 0.11f * env
-                    scaleY *= 1f - 0.08f * env
-                    offY += dp(2.2f) * env
-                    headTilt += 5f * env
                 }
                 IdleGesture.NONE -> Unit
             }
@@ -850,7 +1016,7 @@ class AvatarBubbleView(context: Context) : View(context) {
 
         // Soft ground drop shadow + subtle Partner (blush) / Friend Circle (mint) ambient glow
         val liftRatio = ((-offY) / dp(14f)).coerceIn(0f, 1f)
-        val shadowScale = (if (isDragging) 0.55f else 1f) * (1f - 0.28f * liftRatio)
+        val shadowScale = (if (isDragging) 0.55f else if (isLyingDown) 1.20f else 1f) * (1f - 0.28f * liftRatio)
         val shadowAlpha = ((if (isDragging) 24f else 54f) * (1f - 0.35f * liftRatio)).roundToInt().coerceIn(0, 255)
         val baseY = cy + mascotSize * 0.48f
         oval(
@@ -870,34 +1036,34 @@ class AvatarBubbleView(context: Context) : View(context) {
             fill(0xFF3A2E39.toInt()).apply { alpha = shadowAlpha },
         )
 
-        // Partner-only live action backdrop (cozy cushion, bike breeze, crawling dust puffs)
+        // Cozy pillow/backdrop (Partner live actions OR autonomous CATNAP cushion)
         if (partnerAction != null) {
             drawPartnerActionBack(canvas, cx, cy, baseY, u, partnerAction)
+        } else if (isLyingDown) {
+            drawSleepingPillow(canvas, cx, baseY, isPartnerSleep = false)
         }
 
-        // Draw the illustrated kawaii mascot sprite (with safe fallback to vector chibi)
-        val useHappySprite = tapElapsedMs >= 0f ||
-            state.reaction == "tap_happy" ||
-            state.reaction == "buzzed" ||
-            (allowIdleGesture && (activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WAVE_PAW))
-        val sprite = loadMascotBitmap(state.animal, useHappySprite)
+        // Draw the illustrated kawaii mascot sprite with exact pose & expression
+        val sprite = loadMascotBitmap(state.animal, resolvedPose)
 
         canvas.save()
         canvas.translate(cx + offX, cy + offY)
         canvas.rotate(rot + headTilt * 0.35f)
-        // Pivot squish/stretch at the mascot's seated base so the feet stay grounded
+        // Pivot squish/stretch at the mascot's grounded base
         canvas.scale(scaleX, scaleY, 0f, mascotSize * 0.44f)
         if (sprite != null) {
-            val halfS = mascotSize / 2f
-            mascotDstRect.set(-halfS, -halfS, halfS, halfS)
+            val halfW = if (isLyingDown) mascotSize * 0.56f else mascotSize * 0.50f
+            val halfH = if (isLyingDown) mascotSize * 0.47f else mascotSize * 0.50f
+            val topShift = if (isLyingDown) dp(4f) else 0f
+            mascotDstRect.set(-halfW, -halfH + topShift, halfW, halfH + topShift)
             canvas.drawBitmap(sprite, null, mascotDstRect, bitmapPaint)
             // Friend Circle member-count badge tucked neatly at top-right corner
             if (state.isCircle) {
                 val count = state.memberCount
                 if (count != null && count > 1) {
                     val cr = dp(8.5f)
-                    val bxBadge = halfS * 0.62f
-                    val byBadge = -halfS * 0.62f
+                    val bxBadge = halfW * 0.62f
+                    val byBadge = -halfH * 0.62f
                     val badgeLabel = if (count > 9) "9+" else count.toString()
                     canvas.drawCircle(bxBadge, byBadge, cr, fill(Color.WHITE))
                     canvas.drawCircle(bxBadge, byBadge, cr, stroke(ringColor(), dp(1.5f)))
@@ -907,20 +1073,25 @@ class AvatarBubbleView(context: Context) : View(context) {
         } else {
             drawFullBodyChibi(canvas, u, headTilt, earBob, tailWag)
         }
-        if (allowIdleGesture) {
-            drawIdleSparkle(canvas, u)
-        }
         canvas.restore()
 
-        // Partner-only live action foreground props (glowing phone, mini bicycle, crawling paws, game controller, cozy tea)
-        if (partnerAction != null) {
+        // Partner-only live action foreground props (blanket, glowing phone, laptop, mini bike, crawling paws, controller)
+        if (partnerAction != null && partnerAction != "idle") {
             drawPartnerActionFront(canvas, cx + offX * 0.5f, cy + offY * 0.6f, baseY, u, partnerAction)
         }
 
-        // Compact battery + mood micro-pill tucked cleanly below the mascot & props
+        // Autonomous idle mini-activity animated props (boba, snack, headphones, butterfly, juggling stars, etc.)
+        if (!isDragging && tapElapsedMs < 0f && allowIdleGesture && activeGesture != IdleGesture.NONE) {
+            drawIdleActivityFront(canvas, cx + offX * 0.5f, cy + offY * 0.5f, baseY, u)
+        }
+
+        // Animated emotion effects (hearts for love, teardrop for sad, anger mark for angry, sparkles for shy, ! for drag/SOS)
+        drawEmotionEffects(canvas, cx, cy, baseY, u, resolvedPose)
+
+        // Clean battery-only micro-pill tucked below the mascot (NO emoji on bottom of mascot!)
         drawMicroPill(canvas, cx, baseY + dp(20f))
 
-        if (state.reaction == "sleepy") drawSleepyZ(canvas, cx, cy, u)
+        if (isLyingDown) drawSleepyZ(canvas, cx, cy, u, isPartnerSleep = (state.reaction == "sleepy"))
         if (speechLayout != null) {
             drawSpeech(canvas)
         } else if (!state.isCircle && !isDragging && thoughtLayout != null) {
@@ -930,18 +1101,21 @@ class AvatarBubbleView(context: Context) : View(context) {
     }
 
     @Suppress("DiscouragedApi")
-    private fun loadMascotBitmap(animal: String, happy: Boolean): Bitmap? {
+    private fun loadMascotBitmap(animal: String, pose: MascotPose): Bitmap? {
         val safeAnimal = when (animal.lowercase(Locale.ROOT)) {
             "bunny", "cat", "shiba", "bear", "duck", "frog", "fox", "panda", "cow", "dragon" -> animal.lowercase(Locale.ROOT)
             else -> "bunny"
         }
-        val pose = if (happy) "happy" else "idle"
-        val key = "mascot_${safeAnimal}_$pose"
+        val key = "mascot_${safeAnimal}_${pose.key}"
         if (bitmapCache.containsKey(key)) return bitmapCache[key]
         val resId = resources.getIdentifier(key, "drawable", context.packageName)
         val bmp = if (resId != 0) BitmapFactory.decodeResource(resources, resId) else null
-        bitmapCache[key] = bmp
-        return bmp
+        if (bmp != null) {
+            bitmapCache[key] = bmp
+            return bmp
+        }
+        bitmapCache[key] = null
+        return if (pose != MascotPose.IDLE) loadMascotBitmap(safeAnimal, MascotPose.IDLE) else null
     }
 
     // ================================================================= internals
@@ -1024,13 +1198,13 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private fun eyeStyle(): EyeStyle = when {
         tapElapsedMs >= 0f && hearts.isNotEmpty() -> EyeStyle.HAPPY
-        state.reaction == "tap_happy" -> EyeStyle.HAPPY
+        state.reaction == "tap_happy" || state.reaction == "love" -> EyeStyle.HAPPY
         state.reaction == "sleepy" -> EyeStyle.CLOSED
         state.reaction == "buzzed" -> EyeStyle.EXCITED
-        state.reaction == "sos" -> EyeStyle.WORRIED
-        state.reaction == "low_battery" -> EyeStyle.TIRED
-        !isDragging && (activeGesture == IdleGesture.HAPPY_HOP || activeGesture == IdleGesture.WAVE_PAW) -> EyeStyle.HAPPY
-        !isDragging && activeGesture == IdleGesture.COZY_STRETCH -> EyeStyle.CLOSED
+        state.reaction == "sos" || state.reaction == "angry" -> EyeStyle.WORRIED
+        state.reaction == "low_battery" || state.reaction == "sad" -> EyeStyle.TIRED
+        !isDragging && activeGesture == IdleGesture.HAPPY_HOP -> EyeStyle.HAPPY
+        !isDragging && (activeGesture == IdleGesture.YAWN_STRETCH || activeGesture == IdleGesture.CATNAP) -> EyeStyle.CLOSED
         blinking -> EyeStyle.BLINK
         else -> EyeStyle.NORMAL
     }
@@ -1098,8 +1272,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         // 4. Cute pastel scarf / collar accent around the neck (+ circle member-count pill)
         drawScarfAndCirclePill(canvas, u)
 
-        // 5. Resting front paws (waving paw is drawn in front of the cheek after the head)
-        val isWaving = !isDragging && activeGesture == IdleGesture.WAVE_PAW && tapElapsedMs < 0f
+        // 5. Resting front paws (fallback vector chibi)
+        val isWaving = false
         drawFrontPaws(canvas, animal, p, outlineCol, outlineW, u, drawRightPaw = !isWaving)
 
         // 6. Oversized expressive chibi head
@@ -1669,11 +1843,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         val line = stroke(ink, e * 0.50f)
         when (style) {
             EyeStyle.NORMAL, EyeStyle.WORRIED -> {
-                val gazeX = if (!isDragging && activeGesture == IdleGesture.LOOK_AROUND) {
-                    e * 0.52f * sin(gestureT * (2 * PI).toFloat())
-                } else {
-                    0f
-                }
+                val gazeX = 0f
                 if (onDark) {
                     canvas.drawCircle(x, y, e, fill(Color.WHITE))
                     canvas.drawCircle(x + gazeX * 0.65f, y + e * 0.08f, e * 0.62f, fill(inkColor))
@@ -1747,23 +1917,237 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
-    private fun drawIdleSparkle(canvas: Canvas, u: Float) {
-        if (isDragging || tapElapsedMs >= 0f) return
-        if (activeGesture != IdleGesture.HAPPY_HOP && activeGesture != IdleGesture.WIGGLE && activeGesture != IdleGesture.COZY_STRETCH) {
+    // ---------------------------------------------------------------- sleeping pillow, emotion FX & idle activities
+
+    private fun drawSleepingPillow(canvas: Canvas, cx: Float, baseY: Float, isPartnerSleep: Boolean) {
+        val cw = if (isPartnerSleep) mascotSize * 0.58f else mascotSize * 0.50f
+        val ch = if (isPartnerSleep) dp(12.5f) else dp(10f)
+        val py = baseY - dp(1.5f)
+        val fillCol = if (isPartnerSleep) 0xFFE6E0FF.toInt() else 0xFFFFE7F0.toInt()
+        val strokeCol = if (isPartnerSleep) 0xFFB0A4E8.toInt() else 0xFFFFB2C8.toInt()
+        // Plush tufted pastel bed pillow
+        oval(canvas, cx, py, cw, ch, fill(fillCol))
+        oval(canvas, cx, py, cw, ch, stroke(strokeCol, dp(1.4f)))
+        oval(canvas, cx - cw * 0.24f, py - dp(2.8f), cw * 0.34f, ch * 0.34f, fill(0x66FFFFFF))
+        if (isPartnerSleep) {
+            // Subtle pastel moon emblem tucked on pillow corner
+            textPaint.textSize = sp(8.5f)
+            textPaint.color = 0xFF9F90DF.toInt()
+            textPaint.alpha = 200
+            canvas.drawText("☽", cx - cw * 0.68f, py + dp(3f), textPaint)
+            textPaint.alpha = 255
+        }
+    }
+
+    private fun drawEmotionEffects(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        baseY: Float,
+        u: Float,
+        pose: MascotPose,
+    ) {
+        val twoPi = (2 * PI).toFloat()
+        if (isDragging || state.reaction == "sos") {
+            // Crisp startled pop marks (!) above head
+            val pulse = 0.65f + 0.35f * abs(sin(loopT * twoPi * 4f))
+            val markCol = if (state.reaction == "sos") sosRed else 0xFFFF8C42.toInt()
+            textPaint.textSize = sp(12.5f)
+            textPaint.color = markCol
+            textPaint.alpha = (pulse * 255).roundToInt().coerceIn(0, 255)
+            canvas.drawText("!", cx + u * 0.85f, cy - u * 0.72f, textPaint)
+            textPaint.alpha = 255
             return
         }
+
+        when (pose) {
+            MascotPose.LOVE -> {
+                for (i in 0..1) {
+                    val p = (loopT * 1.4f + i * 0.5f) % 1f
+                    val hx = cx + (if (i == 0) -0.78f else 0.78f) * u + sin(p * twoPi) * dp(3f)
+                    val hy = cy - u * 0.48f - p * dp(18f)
+                    val alpha = (sin(p * PI.toFloat()) * 235).roundToInt().coerceIn(0, 255)
+                    drawHeart(canvas, hx, hy, dp(if (i == 0) 9.5f else 7.5f), fill(0xFFFF76A4.toInt()).apply { this.alpha = alpha })
+                }
+            }
+            MascotPose.SAD -> {
+                // Cute glistening falling teardrop + tiny moody cloud puff
+                val p = (loopT * 1.3f) % 1f
+                val dropX = cx + u * 0.78f
+                val dropY = cy - u * 0.52f + p * dp(15f)
+                val alpha = ((1f - p * p) * 230).roundToInt().coerceIn(0, 255)
+                tmpPath.reset()
+                tmpPath.moveTo(dropX, dropY - dp(3.5f))
+                tmpPath.quadTo(dropX + dp(3.2f), dropY + dp(1.5f), dropX, dropY + dp(3.6f))
+                tmpPath.quadTo(dropX - dp(3.2f), dropY + dp(1.5f), dropX, dropY - dp(3.5f))
+                tmpPath.close()
+                canvas.drawPath(tmpPath, fill(0xFF7EC8F8.toInt()).apply { this.alpha = alpha })
+            }
+            MascotPose.ANGRY -> {
+                // Classic pulsing anime anger mark (💢) + tiny rising steam puffs!
+                val pulse = 1f + 0.14f * sin(loopT * twoPi * 4f)
+                val ax = cx + u * 0.78f
+                val ay = cy - u * 0.75f
+                canvas.save()
+                canvas.translate(ax, ay)
+                canvas.scale(pulse, pulse)
+                val angStroke = stroke(0xFFFF5A70.toInt(), dp(1.8f))
+                val r = dp(4.2f)
+                tmpRect.set(-r * 1.4f, -r * 1.4f, -dp(0.8f), -dp(0.8f))
+                canvas.drawArc(tmpRect, 10f, 70f, false, angStroke)
+                tmpRect.set(dp(0.8f), -r * 1.4f, r * 1.4f, -dp(0.8f))
+                canvas.drawArc(tmpRect, 100f, 70f, false, angStroke)
+                tmpRect.set(dp(0.8f), dp(0.8f), r * 1.4f, r * 1.4f)
+                canvas.drawArc(tmpRect, 190f, 70f, false, angStroke)
+                tmpRect.set(-r * 1.4f, dp(0.8f), -dp(0.8f), r * 1.4f)
+                canvas.drawArc(tmpRect, 280f, 70f, false, angStroke)
+                canvas.restore()
+
+                // Tiny white angry steam puff rising on left
+                val spP = (loopT * 2f) % 1f
+                val spAlpha = ((1f - spP) * 200).roundToInt().coerceIn(0, 255)
+                canvas.drawCircle(cx - u * 0.72f, cy - u * 0.65f - spP * dp(11f), dp(3.2f) * (1f - spP * 0.4f), fill(Color.WHITE).apply { alpha = spAlpha })
+            }
+            MascotPose.SHY -> {
+                val p = (loopT * 1.8f) % 1f
+                val alpha = (sin(p * PI.toFloat()) * 230).roundToInt().coerceIn(0, 255)
+                textPaint.textSize = sp(10.5f)
+                textPaint.color = 0xFFFF8EB6.toInt()
+                textPaint.alpha = alpha
+                canvas.drawText("✦", cx + u * 0.80f, cy - u * 0.56f - p * dp(5f), textPaint)
+                canvas.drawText("✦", cx - u * 0.82f, cy - u * 0.42f - p * dp(4f), textPaint)
+                textPaint.alpha = 255
+            }
+            else -> Unit
+        }
+    }
+
+    private fun drawIdleActivityFront(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        baseY: Float,
+        u: Float,
+    ) {
         val g = gestureT.coerceIn(0f, 1f)
-        val alpha = (sin(g * PI.toFloat()) * 235f).roundToInt().coerceIn(0, 255)
-        val sy = -1.02f * u - dp(9f) * g
-        val sx = if (activeGesture == IdleGesture.WIGGLE) -0.72f * u else 0.72f * u
-        if (activeGesture == IdleGesture.HAPPY_HOP) {
-            drawHeart(canvas, sx, sy, dp(8.5f), fill(0xFFFF8FAB.toInt()).apply { this.alpha = alpha })
-        } else {
-            textPaint.textSize = sp(11.5f)
-            textPaint.color = 0xFFFFB84D.toInt()
-            textPaint.alpha = alpha
-            canvas.drawText("✦", sx, sy, textPaint)
-            textPaint.alpha = 255
+        val env = sin(g * PI.toFloat())
+        val alpha = (env * 255f).roundToInt().coerceIn(0, 255)
+        val twoPi = (2 * PI).toFloat()
+
+        when (activeGesture) {
+            IdleGesture.SIP_BOBA -> {
+                // Cute pastel boba cup with straw & tapioca pearls lifted up to mouth!
+                val cupX = cx + dp(14f)
+                val cupY = cy + mascotSize * 0.14f - dp(4f) * env
+                val cupW = dp(12.5f)
+                val cupH = dp(15.5f)
+                canvas.save()
+                canvas.translate(cupX, cupY)
+                canvas.rotate(-12f * env)
+                // Straw
+                canvas.drawLine(dp(1f), -cupH / 2f, dp(3f), -cupH / 2f - dp(6.5f), stroke(0xFFFF8FAB.toInt(), dp(2.2f)).apply { this.alpha = alpha })
+                // Cup body
+                tmpRect.set(-cupW / 2f, -cupH / 2f, cupW / 2f, cupH / 2f)
+                canvas.drawRoundRect(tmpRect, dp(3.5f), dp(3.5f), fill(0xFFFFF3DD.toInt()).apply { this.alpha = alpha })
+                // Milk tea fill
+                tmpRect2.set(-cupW / 2f + dp(1.3f), -cupH * 0.18f, cupW / 2f - dp(1.3f), cupH / 2f - dp(1.3f))
+                canvas.drawRoundRect(tmpRect2, dp(2.5f), dp(2.5f), fill(0xFFF3C892.toInt()).apply { this.alpha = alpha })
+                // Tiny boba pearls at bottom
+                val pearlPaint = fill(0xFF4A3638.toInt()).apply { this.alpha = alpha }
+                canvas.drawCircle(-dp(2.6f), cupH * 0.28f, dp(1.4f), pearlPaint)
+                canvas.drawCircle(dp(0.4f), cupH * 0.30f, dp(1.4f), pearlPaint)
+                canvas.drawCircle(dp(3.0f), cupH * 0.26f, dp(1.4f), pearlPaint)
+                // Cup outline + lid
+                canvas.drawRoundRect(tmpRect, dp(3.5f), dp(3.5f), stroke(inkColor, dp(1.2f)).apply { this.alpha = alpha })
+                canvas.restore()
+                if (g > 0.65f) {
+                    textPaint.textSize = sp(11f)
+                    textPaint.color = 0xFFFFB84D.toInt()
+                    textPaint.alpha = alpha
+                    canvas.drawText("✦", cx - u * 0.74f, cy - u * 0.72f - (g - 0.65f) * dp(12f), textPaint)
+                    textPaint.alpha = 255
+                }
+            }
+
+            IdleGesture.EAT_SNACK -> {
+                // Cute pastel frosted cookie / snack with tiny flying crumbs!
+                val chewBob = abs(sin(g * twoPi * 5f)) * dp(2.5f)
+                val sx = cx + dp(10f)
+                val sy = cy + mascotSize * 0.16f - chewBob
+                val r = dp(7.5f) * (1f - g * 0.35f)
+                canvas.drawCircle(sx, sy, r, fill(0xFFF4C58D.toInt()).apply { this.alpha = alpha })
+                canvas.drawCircle(sx, sy, r * 0.72f, fill(0xFFFFB2C8.toInt()).apply { this.alpha = alpha })
+                canvas.drawCircle(sx, sy, r, stroke(inkColor, dp(1.1f)).apply { this.alpha = alpha })
+                // Tiny crumbs bouncing away
+                val crumbP = (g * 4f) % 1f
+                val crumbA = ((1f - crumbP) * alpha).roundToInt().coerceIn(0, 255)
+                canvas.drawCircle(sx + dp(6f) + crumbP * dp(6f), sy + crumbP * dp(8f), dp(1.5f), fill(0xFFE5A46C.toInt()).apply { this.alpha = crumbA })
+                canvas.drawCircle(sx - dp(5f) - crumbP * dp(4f), sy + dp(2f) + crumbP * dp(7f), dp(1.3f), fill(0xFFFF9EBB.toInt()).apply { this.alpha = crumbA })
+            }
+
+            IdleGesture.LISTEN_MUSIC -> {
+                // Cute pastel over-ear headphones resting across the top of the pet + floating ♪ ♫ notes!
+                val headY = cy - mascotSize * 0.34f
+                val bandR = mascotSize * 0.34f
+                val bandCol = if (state.isCircle) circleAccentMint else partnerAccent
+                tmpRect.set(cx - bandR, headY - bandR * 0.70f, cx + bandR, headY + bandR * 0.90f)
+                canvas.drawArc(tmpRect, 195f, 150f, false, stroke(inkColor, dp(4.6f)).apply { this.alpha = alpha })
+                canvas.drawArc(tmpRect, 195f, 150f, false, stroke(bandCol, dp(2.8f)).apply { this.alpha = alpha })
+                // Soft earcups on left & right
+                for (side in floatArrayOf(-1f, 1f)) {
+                    val ex = cx + side * bandR * 0.96f
+                    val ey = headY + dp(4f)
+                    oval(canvas, ex, ey, dp(5.2f), dp(7.6f), fill(bandCol).apply { this.alpha = alpha })
+                    oval(canvas, ex, ey, dp(5.2f), dp(7.6f), stroke(inkColor, dp(1.2f)).apply { this.alpha = alpha })
+                }
+                // Floating pastel music notes
+                for (i in 0..1) {
+                    val np = (g * 2.2f + i * 0.5f) % 1f
+                    val nAlpha = (sin(np * PI.toFloat()) * alpha).roundToInt().coerceIn(0, 255)
+                    textPaint.textSize = sp(if (i == 0) 11.5f else 10f)
+                    textPaint.color = if (i == 0) 0xFF9F7AEA.toInt() else 0xFFFF7EA6.toInt()
+                    textPaint.alpha = nAlpha
+                    val nx = cx + (if (i == 0) 0.78f else -0.78f) * u + sin(np * twoPi) * dp(4f)
+                    val ny = cy - u * 0.75f - np * dp(18f)
+                    canvas.drawText(if (i == 0) "♪" else "♫", nx, ny, textPaint)
+                }
+                textPaint.alpha = 255
+            }
+
+            IdleGesture.CHASE_BUTTERFLY -> {
+                // Animated pastel butterfly fluttering in a figure-8 arc around the pet's head!
+                val t = g * twoPi
+                val bx = cx + sin(t) * u * 0.95f
+                val by = cy - u * 0.78f + sin(t * 2f) * dp(7f)
+                val flap = 0.45f + 0.55f * abs(sin(g * twoPi * 9f))
+                val wingR = dp(4.8f) * flap
+                oval(canvas, bx - dp(3.2f), by - dp(1f), wingR, dp(3.8f), fill(0xFFFFB2D8.toInt()).apply { this.alpha = alpha })
+                oval(canvas, bx + dp(3.2f), by - dp(1f), wingR, dp(3.8f), fill(0xFFCBB9FF.toInt()).apply { this.alpha = alpha })
+                canvas.drawLine(bx, by - dp(3f), bx, by + dp(3f), stroke(inkColor, dp(1.3f)).apply { this.alpha = alpha })
+            }
+
+            IdleGesture.JUGGLE_STARS -> {
+                // 3 cute pastel stars arcing cleanly in a playful juggle!
+                val starColors = intArrayOf(0xFFFFC15E.toInt(), 0xFFFF8FAB.toInt(), 0xFF7FD4FF.toInt())
+                for (i in 0..2) {
+                    val phase = (g * 2.5f + i / 3f) % 1f
+                    val angle = phase * twoPi
+                    val sx = cx + cos(angle) * dp(20f)
+                    val sy = cy - dp(6f) - abs(sin(angle)) * dp(22f)
+                    textPaint.textSize = sp(11f)
+                    textPaint.color = starColors[i]
+                    textPaint.alpha = alpha
+                    canvas.drawText("★", sx, sy, textPaint)
+                }
+                textPaint.alpha = 255
+            }
+
+            IdleGesture.HAPPY_HOP -> {
+                val sy = cy - u * 0.96f - dp(10f) * g
+                drawHeart(canvas, cx + 0.72f * u, sy, dp(9f), fill(0xFFFF8FAB.toInt()).apply { this.alpha = alpha })
+            }
+
+            else -> Unit
         }
     }
 
@@ -1779,14 +2163,14 @@ class AvatarBubbleView(context: Context) : View(context) {
     ) {
         val twoPi = (2 * PI).toFloat()
         when (action) {
-            "idle", "sleepy" -> {
-                // Soft pastel lounging cushion underneath the pet
+            "sleepy" -> drawSleepingPillow(canvas, cx, baseY, isPartnerSleep = true)
+
+            "idle" -> {
+                // Soft pastel chilling cushion underneath the pet
                 val cw = mascotSize * 0.46f
                 val ch = dp(9f)
-                val cushionFill = if (action == "sleepy") 0xFFE6E1FA.toInt() else 0xFFFFE5EE.toInt()
-                val cushionStroke = if (action == "sleepy") 0xFFB8AEE6.toInt() else 0xFFFFA8C5.toInt()
-                oval(canvas, cx, baseY - dp(1f), cw, ch, fill(cushionFill))
-                oval(canvas, cx, baseY - dp(1f), cw, ch, stroke(cushionStroke, dp(1.3f)))
+                oval(canvas, cx, baseY - dp(1f), cw, ch, fill(0xFFFFE5EE.toInt()))
+                oval(canvas, cx, baseY - dp(1f), cw, ch, stroke(0xFFFFA8C5.toInt(), dp(1.3f)))
                 oval(canvas, cx - cw * 0.22f, baseY - dp(3f), cw * 0.32f, ch * 0.35f, fill(0x55FFFFFF))
             }
 
@@ -1835,6 +2219,63 @@ class AvatarBubbleView(context: Context) : View(context) {
     ) {
         val twoPi = (2 * PI).toFloat()
         when (action) {
+            "sleepy" -> {
+                // Cozy soft pastel blanket tucked over the rear half of the laying-down sleeping pet!
+                val breath = sin(loopT * twoPi * 0.7f)
+                val bx1 = cx + dp(1f)
+                val bx2 = cx + mascotSize * 0.44f
+                val byTop = baseY - dp(24f) + breath * dp(1.2f)
+                val byBot = baseY + dp(1.5f)
+                tmpPath.reset()
+                tmpPath.moveTo(bx1, byTop + dp(4f))
+                tmpPath.quadTo((bx1 + bx2) / 2f, byTop - dp(3f), bx2, byTop + dp(6f))
+                tmpPath.quadTo(bx2 + dp(2f), byBot, bx2 - dp(6f), byBot)
+                tmpPath.lineTo(bx1 - dp(2f), byBot)
+                tmpPath.quadTo(bx1 - dp(4f), (byTop + byBot) / 2f, bx1, byTop + dp(4f))
+                tmpPath.close()
+                canvas.drawPath(tmpPath, fill(0xFFDFD5FF.toInt()))
+                canvas.drawPath(tmpPath, stroke(0xFF9E90DF.toInt(), dp(1.3f)))
+                // Cute soft folded blanket cuff along the top edge
+                canvas.drawLine(bx1 + dp(1f), byTop + dp(5f), bx2 - dp(3f), byTop + dp(7f), stroke(Color.WHITE, dp(2.4f)))
+
+                // Translucent expanding/shrinking anime sleep bubble near the pet's nose!
+                val bubR = dp(3.8f) + dp(2.8f) * (0.5f + 0.5f * breath)
+                val bubX = cx - mascotSize * 0.28f
+                val bubY = baseY - dp(14f)
+                canvas.drawCircle(bubX, bubY, bubR, fill(0x70D8EEFF))
+                canvas.drawCircle(bubX, bubY, bubR, stroke(0xB89CC7F5.toInt(), dp(1.1f)))
+                canvas.drawCircle(bubX - bubR * 0.32f, bubY - bubR * 0.32f, bubR * 0.28f, fill(0xDDFFFFFF.toInt()))
+            }
+
+            "working" -> {
+                // Cute glowing pastel mini laptop open in front of the studious pet + rhythmic typing paws!
+                val lx = cx + dp(6f)
+                val ly = baseY - dp(6f)
+                val lw = dp(26f)
+                val lh = dp(15f)
+                // Soft screen glow
+                canvas.drawCircle(lx, ly - lh * 0.5f, dp(16f), fill(0x3890D8FF))
+                // Laptop lid / screen
+                tmpRect.set(lx - lw / 2f, ly - lh, lx + lw / 2f, ly)
+                canvas.drawRoundRect(tmpRect, dp(3.2f), dp(3.2f), fill(0xFFEBF7FF.toInt()))
+                canvas.drawRoundRect(tmpRect, dp(3.2f), dp(3.2f), stroke(0xFF5D768E.toInt(), dp(1.4f)))
+                // Tiny pastel code/doc bars on laptop screen
+                val scan = (loopT * 2f) % 1f
+                canvas.drawLine(lx - lw * 0.32f, ly - lh * 0.68f, lx + lw * 0.20f, ly - lh * 0.68f, stroke(0xFF7ED9C3.toInt(), dp(1.8f)))
+                canvas.drawLine(lx - lw * 0.32f, ly - lh * 0.42f, lx + lw * (0.05f + 0.25f * scan), ly - lh * 0.42f, stroke(0xFFFF9EBB.toInt(), dp(1.8f)))
+                // Laptop keyboard base
+                tmpRect2.set(lx - lw * 0.60f, ly - dp(1f), lx + lw * 0.60f, ly + dp(3.2f))
+                canvas.drawRoundRect(tmpRect2, dp(2f), dp(2f), fill(0xFFCDE6F5.toInt()))
+                canvas.drawRoundRect(tmpRect2, dp(2f), dp(2f), stroke(0xFF5D768E.toInt(), dp(1.2f)))
+                // Alternating tiny typing paws tapping the keyboard!
+                val tapL = abs(sin(loopT * twoPi * 5f)) * dp(2.0f)
+                val tapR = abs(cos(loopT * twoPi * 5f)) * dp(2.0f)
+                canvas.drawCircle(lx - dp(7f), ly - dp(0.5f) - tapL, dp(3.2f), fill(0xFFFFF2EA.toInt()))
+                canvas.drawCircle(lx - dp(7f), ly - dp(0.5f) - tapL, dp(3.2f), stroke(inkColor, dp(1.1f)))
+                canvas.drawCircle(lx + dp(7f), ly - dp(0.5f) - tapR, dp(3.2f), fill(0xFFFFF2EA.toInt()))
+                canvas.drawCircle(lx + dp(7f), ly - dp(0.5f) - tapR, dp(3.2f), stroke(inkColor, dp(1.1f)))
+            }
+
             "using_phone" -> {
                 // Cute glowing pastel smartphone held right in front of the pet's paws
                 val bob = sin(loopT * twoPi * 1.5f) * dp(1.1f)
@@ -1890,6 +2331,16 @@ class AvatarBubbleView(context: Context) : View(context) {
                     oval(canvas, paw[0], paw[1], dp(5.2f), dp(3.6f), fill(0xFFFFF2EA.toInt()))
                     oval(canvas, paw[0], paw[1], dp(5.2f), dp(3.6f), stroke(inkColor, dp(1.2f)))
                     canvas.drawCircle(paw[0], paw[1] + dp(0.3f), dp(1.5f), fill(pawPadPink))
+                }
+                if (action == "walking") {
+                    // Cheerful strolling whistling note ♪
+                    val np = (loopT * 1.4f) % 1f
+                    val na = (sin(np * PI.toFloat()) * 210).roundToInt().coerceIn(0, 255)
+                    textPaint.textSize = sp(10.5f)
+                    textPaint.color = 0xFF6BBBF7.toInt()
+                    textPaint.alpha = na
+                    canvas.drawText("♪", cx + u * 0.72f + np * dp(5f), cy - u * 0.65f - np * dp(10f), textPaint)
+                    textPaint.alpha = 255
                 }
             }
 
@@ -2023,48 +2474,22 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
-    // ---------------------------------------------------------------- micro-pill below feet
+    // ---------------------------------------------------------------- battery-only micro-pill below feet (no bottom emoji!)
 
     private fun drawMicroPill(canvas: Canvas, cx: Float, pcy: Float) {
-        val emoji = state.moodEmoji ?: when (state.reaction) {
-            "driving" -> "🚲"
-            "running" -> "🏃"
-            "walking" -> "🚶"
-            "using_phone" -> "📱"
-            "gaming" -> "🎮"
-            "sleepy" -> "😴"
-            "sos" -> "🆘"
-            "buzzed" -> "📳"
-            else -> null
-        }
-        val level = state.batteryLevel
-        if (emoji == null && level == null) return
+        val level = state.batteryLevel ?: return
 
-        val padX = dp(5.5f)
-        val pillH = dp(15.5f)
+        val padX = dp(6f)
+        val pillH = dp(15f)
         val gap = dp(3f)
-
-        var contentW = 0f
-        var emojiW = 0f
-        if (emoji != null) {
-            textPaint.textSize = sp(10f)
-            emojiW = textPaint.measureText(emoji)
-            contentW += emojiW
-        }
-
         val iconW = dp(10f)
         val iconH = dp(5.5f)
-        var label = ""
-        var textW = 0f
-        if (level != null) {
-            if (emoji != null) contentW += dp(4f)
-            label = (if (state.isCharging) "⚡" else "") + "$level%"
-            textPaint.textSize = sp(9.2f)
-            textW = textPaint.measureText(label)
-            contentW += iconW + gap + textW
-        }
+        val label = (if (state.isCharging) "⚡" else "") + "$level%"
+        textPaint.textSize = sp(9.2f)
+        val textW = textPaint.measureText(label)
+        val contentW = iconW + gap + textW
 
-        val pillW = max(dp(22f), padX * 2f + contentW)
+        val pillW = max(dp(26f), padX * 2f + contentW)
         val left = cx - pillW / 2f
         tmpRect.set(left, pcy - pillH / 2f, left + pillW, pcy + pillH / 2f)
 
@@ -2073,12 +2498,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.drawRoundRect(tmpRect2, pillH / 2f, pillH / 2f, fill(0x18000000))
         canvas.drawRoundRect(tmpRect, pillH / 2f, pillH / 2f, fill(0xF5FFFFFF.toInt()))
 
-        val borderColor = when {
-            state.reaction == "sos" -> sosRed
-            level != null -> batteryColor(level)
-            else -> ringColor()
-        }
-        val pulse = if (level != null && (state.isCharging || level <= 15)) {
+        val borderColor = if (state.reaction == "sos") sosRed else batteryColor(level)
+        val pulse = if (state.isCharging || level <= 15) {
             0.55f + 0.45f * abs(sin(loopT * PI.toFloat() * 2f))
         } else {
             1f
@@ -2090,28 +2511,21 @@ class AvatarBubbleView(context: Context) : View(context) {
             stroke(borderColor, dp(1.15f)).apply { alpha = (255 * pulse).roundToInt() },
         )
 
-        var cursorX = left + padX
-        if (emoji != null) {
-            drawCenteredText(canvas, emoji, cursorX + emojiW / 2f, pcy, sp(10f), inkColor)
-            cursorX += emojiW + dp(4f)
-        }
-
-        if (level != null) {
-            val bColor = batteryColor(level)
-            tmpRect.set(cursorX, pcy - iconH / 2f, cursorX + iconW - dp(1.5f), pcy + iconH / 2f)
-            canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), stroke(0xFF7A6B78.toInt(), dp(1f)))
-            val fillW = (tmpRect.width() - dp(2f)) * (level / 100f).coerceIn(0.08f, 1f)
-            tmpRect2.set(tmpRect.left + dp(1f), tmpRect.top + dp(1f), tmpRect.left + dp(1f) + fillW, tmpRect.bottom - dp(1f))
-            canvas.drawRect(tmpRect2, fill(bColor))
-            canvas.drawRect(
-                cursorX + iconW - dp(1.5f),
-                pcy - dp(1.3f),
-                cursorX + iconW - dp(0.3f),
-                pcy + dp(1.3f),
-                fill(0xFF7A6B78.toInt()),
-            )
-            drawCenteredText(canvas, label, cursorX + iconW + gap + textW / 2f, pcy, sp(9.2f), darken(bColor, 0.8f))
-        }
+        val cursorX = left + padX
+        val bColor = batteryColor(level)
+        tmpRect.set(cursorX, pcy - iconH / 2f, cursorX + iconW - dp(1.5f), pcy + iconH / 2f)
+        canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), stroke(0xFF7A6B78.toInt(), dp(1f)))
+        val fillW = (tmpRect.width() - dp(2f)) * (level / 100f).coerceIn(0.08f, 1f)
+        tmpRect2.set(tmpRect.left + dp(1f), tmpRect.top + dp(1f), tmpRect.left + dp(1f) + fillW, tmpRect.bottom - dp(1f))
+        canvas.drawRect(tmpRect2, fill(bColor))
+        canvas.drawRect(
+            cursorX + iconW - dp(1.5f),
+            pcy - dp(1.3f),
+            cursorX + iconW - dp(0.3f),
+            pcy + dp(1.3f),
+            fill(0xFF7A6B78.toInt()),
+        )
+        drawCenteredText(canvas, label, cursorX + iconW + gap + textW / 2f, pcy, sp(9.2f), darken(bColor, 0.8f))
     }
 
     private fun drawCenteredText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
@@ -2122,14 +2536,25 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.drawText(text, x, y - (tmpFontMetrics.ascent + tmpFontMetrics.descent) / 2f, textPaint)
     }
 
-    private fun drawSleepyZ(canvas: Canvas, cx: Float, cy: Float, u: Float) {
-        for (i in 0..1) {
-            val phase = if (i == 0) 0f else 0.5f
-            val p = (loopT + phase) % 1f
-            textPaint.textSize = sp(if (i == 0) 11f else 9f)
+    private fun drawSleepyZ(canvas: Canvas, cx: Float, cy: Float, u: Float, isPartnerSleep: Boolean = true) {
+        val count = if (isPartnerSleep) 3 else 1
+        for (i in 0 until count) {
+            val phase = i / count.toFloat()
+            val p = (loopT * 0.85f + phase) % 1f
+            textPaint.textSize = sp(if (i == 0) 11.5f else if (i == 1) 9.5f else 8f)
             textPaint.color = 0xFF8F86C9.toInt()
-            textPaint.alpha = ((1f - p) * 255).roundToInt()
-            canvas.drawText("z", cx + u * 0.75f + p * dp(6f), cy - u * 0.85f - p * dp(14f), textPaint)
+            textPaint.alpha = ((1f - p * p) * 245).roundToInt().coerceIn(0, 255)
+            val zx = cx + u * 0.55f + p * dp(10f) + sin(p * PI.toFloat() * 2f) * dp(2.5f)
+            val zy = cy - u * 0.45f - p * dp(20f)
+            canvas.drawText(if (i == 0) "Z" else "z", zx, zy, textPaint)
+        }
+        if (isPartnerSleep) {
+            // Subtle twinkling night star above the sleeping pet
+            val starA = (110 + 110 * abs(sin(loopT * PI.toFloat() * 2f))).roundToInt().coerceIn(0, 255)
+            textPaint.textSize = sp(9f)
+            textPaint.color = 0xFFFFD166.toInt()
+            textPaint.alpha = starA
+            canvas.drawText("✦", cx - u * 0.72f, cy - u * 0.62f, textPaint)
         }
         textPaint.alpha = 255
     }

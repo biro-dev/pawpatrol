@@ -15,60 +15,218 @@ export interface AnimalMetadata {
   vibe: string;
 }
 
-export interface MascotSpritePair {
-  idle: ImageSourcePropType;
-  happy: ImageSourcePropType;
-}
+export type MascotPose =
+  | 'idle'
+  | 'happy'
+  | 'sleep'
+  | 'blink'
+  | 'surprised'
+  | 'shy'
+  | 'love'
+  | 'sad'
+  | 'angry'
+  | 'yawn'
+  | 'phone'
+  | 'gaming'
+  | 'driving'
+  | 'walking'
+  | 'running'
+  | 'working';
+
+export type MascotSpritePair = Record<MascotPose, ImageSourcePropType>;
 
 export const MASCOT_SPRITES: Record<AnimalId, MascotSpritePair> = {
   bunny: {
     idle: require('../../assets/mascots/mascot_bunny_idle.png'),
     happy: require('../../assets/mascots/mascot_bunny_happy.png'),
+    sleep: require('../../assets/mascots/mascot_bunny_sleep.png'),
+    blink: require('../../assets/mascots/mascot_bunny_blink.png'),
+    surprised: require('../../assets/mascots/mascot_bunny_surprised.png'),
+    shy: require('../../assets/mascots/mascot_bunny_shy.png'),
+    love: require('../../assets/mascots/mascot_bunny_love.png'),
+    sad: require('../../assets/mascots/mascot_bunny_sad.png'),
+    angry: require('../../assets/mascots/mascot_bunny_angry.png'),
+    yawn: require('../../assets/mascots/mascot_bunny_yawn.png'),
+    phone: require('../../assets/mascots/mascot_bunny_phone.png'),
+    gaming: require('../../assets/mascots/mascot_bunny_gaming.png'),
+    driving: require('../../assets/mascots/mascot_bunny_driving.png'),
+    walking: require('../../assets/mascots/mascot_bunny_walking.png'),
+    running: require('../../assets/mascots/mascot_bunny_running.png'),
+    working: require('../../assets/mascots/mascot_bunny_working.png'),
   },
   cat: {
     idle: require('../../assets/mascots/mascot_cat_idle.png'),
     happy: require('../../assets/mascots/mascot_cat_happy.png'),
+    sleep: require('../../assets/mascots/mascot_cat_sleep.png'),
+    blink: require('../../assets/mascots/mascot_cat_blink.png'),
+    surprised: require('../../assets/mascots/mascot_cat_surprised.png'),
+    shy: require('../../assets/mascots/mascot_cat_shy.png'),
+    love: require('../../assets/mascots/mascot_cat_love.png'),
+    sad: require('../../assets/mascots/mascot_cat_sad.png'),
+    angry: require('../../assets/mascots/mascot_cat_angry.png'),
+    yawn: require('../../assets/mascots/mascot_cat_yawn.png'),
+    phone: require('../../assets/mascots/mascot_cat_phone.png'),
+    gaming: require('../../assets/mascots/mascot_cat_gaming.png'),
+    driving: require('../../assets/mascots/mascot_cat_driving.png'),
+    walking: require('../../assets/mascots/mascot_cat_walking.png'),
+    running: require('../../assets/mascots/mascot_cat_running.png'),
+    working: require('../../assets/mascots/mascot_cat_working.png'),
   },
   shiba: {
     idle: require('../../assets/mascots/mascot_shiba_idle.png'),
     happy: require('../../assets/mascots/mascot_shiba_happy.png'),
+    sleep: require('../../assets/mascots/mascot_shiba_sleep.png'),
+    blink: require('../../assets/mascots/mascot_shiba_blink.png'),
+    surprised: require('../../assets/mascots/mascot_shiba_surprised.png'),
+    shy: require('../../assets/mascots/mascot_shiba_shy.png'),
+    love: require('../../assets/mascots/mascot_shiba_love.png'),
+    sad: require('../../assets/mascots/mascot_shiba_sad.png'),
+    angry: require('../../assets/mascots/mascot_shiba_angry.png'),
+    yawn: require('../../assets/mascots/mascot_shiba_yawn.png'),
+    phone: require('../../assets/mascots/mascot_shiba_phone.png'),
+    gaming: require('../../assets/mascots/mascot_shiba_gaming.png'),
+    driving: require('../../assets/mascots/mascot_shiba_driving.png'),
+    walking: require('../../assets/mascots/mascot_shiba_walking.png'),
+    running: require('../../assets/mascots/mascot_shiba_running.png'),
+    working: require('../../assets/mascots/mascot_shiba_working.png'),
   },
   bear: {
     idle: require('../../assets/mascots/mascot_bear_idle.png'),
     happy: require('../../assets/mascots/mascot_bear_happy.png'),
+    sleep: require('../../assets/mascots/mascot_bear_sleep.png'),
+    blink: require('../../assets/mascots/mascot_bear_blink.png'),
+    surprised: require('../../assets/mascots/mascot_bear_surprised.png'),
+    shy: require('../../assets/mascots/mascot_bear_shy.png'),
+    love: require('../../assets/mascots/mascot_bear_love.png'),
+    sad: require('../../assets/mascots/mascot_bear_sad.png'),
+    angry: require('../../assets/mascots/mascot_bear_angry.png'),
+    yawn: require('../../assets/mascots/mascot_bear_yawn.png'),
+    phone: require('../../assets/mascots/mascot_bear_phone.png'),
+    gaming: require('../../assets/mascots/mascot_bear_gaming.png'),
+    driving: require('../../assets/mascots/mascot_bear_driving.png'),
+    walking: require('../../assets/mascots/mascot_bear_walking.png'),
+    running: require('../../assets/mascots/mascot_bear_running.png'),
+    working: require('../../assets/mascots/mascot_bear_working.png'),
   },
   duck: {
     idle: require('../../assets/mascots/mascot_duck_idle.png'),
     happy: require('../../assets/mascots/mascot_duck_happy.png'),
+    sleep: require('../../assets/mascots/mascot_duck_sleep.png'),
+    blink: require('../../assets/mascots/mascot_duck_blink.png'),
+    surprised: require('../../assets/mascots/mascot_duck_surprised.png'),
+    shy: require('../../assets/mascots/mascot_duck_shy.png'),
+    love: require('../../assets/mascots/mascot_duck_love.png'),
+    sad: require('../../assets/mascots/mascot_duck_sad.png'),
+    angry: require('../../assets/mascots/mascot_duck_angry.png'),
+    yawn: require('../../assets/mascots/mascot_duck_yawn.png'),
+    phone: require('../../assets/mascots/mascot_duck_phone.png'),
+    gaming: require('../../assets/mascots/mascot_duck_gaming.png'),
+    driving: require('../../assets/mascots/mascot_duck_driving.png'),
+    walking: require('../../assets/mascots/mascot_duck_walking.png'),
+    running: require('../../assets/mascots/mascot_duck_running.png'),
+    working: require('../../assets/mascots/mascot_duck_working.png'),
   },
   frog: {
     idle: require('../../assets/mascots/mascot_frog_idle.png'),
     happy: require('../../assets/mascots/mascot_frog_happy.png'),
+    sleep: require('../../assets/mascots/mascot_frog_sleep.png'),
+    blink: require('../../assets/mascots/mascot_frog_blink.png'),
+    surprised: require('../../assets/mascots/mascot_frog_surprised.png'),
+    shy: require('../../assets/mascots/mascot_frog_shy.png'),
+    love: require('../../assets/mascots/mascot_frog_love.png'),
+    sad: require('../../assets/mascots/mascot_frog_sad.png'),
+    angry: require('../../assets/mascots/mascot_frog_angry.png'),
+    yawn: require('../../assets/mascots/mascot_frog_yawn.png'),
+    phone: require('../../assets/mascots/mascot_frog_phone.png'),
+    gaming: require('../../assets/mascots/mascot_frog_gaming.png'),
+    driving: require('../../assets/mascots/mascot_frog_driving.png'),
+    walking: require('../../assets/mascots/mascot_frog_walking.png'),
+    running: require('../../assets/mascots/mascot_frog_running.png'),
+    working: require('../../assets/mascots/mascot_frog_working.png'),
   },
   fox: {
     idle: require('../../assets/mascots/mascot_fox_idle.png'),
     happy: require('../../assets/mascots/mascot_fox_happy.png'),
+    sleep: require('../../assets/mascots/mascot_fox_sleep.png'),
+    blink: require('../../assets/mascots/mascot_fox_blink.png'),
+    surprised: require('../../assets/mascots/mascot_fox_surprised.png'),
+    shy: require('../../assets/mascots/mascot_fox_shy.png'),
+    love: require('../../assets/mascots/mascot_fox_love.png'),
+    sad: require('../../assets/mascots/mascot_fox_sad.png'),
+    angry: require('../../assets/mascots/mascot_fox_angry.png'),
+    yawn: require('../../assets/mascots/mascot_fox_yawn.png'),
+    phone: require('../../assets/mascots/mascot_fox_phone.png'),
+    gaming: require('../../assets/mascots/mascot_fox_gaming.png'),
+    driving: require('../../assets/mascots/mascot_fox_driving.png'),
+    walking: require('../../assets/mascots/mascot_fox_walking.png'),
+    running: require('../../assets/mascots/mascot_fox_running.png'),
+    working: require('../../assets/mascots/mascot_fox_working.png'),
   },
   panda: {
     idle: require('../../assets/mascots/mascot_panda_idle.png'),
     happy: require('../../assets/mascots/mascot_panda_happy.png'),
+    sleep: require('../../assets/mascots/mascot_panda_sleep.png'),
+    blink: require('../../assets/mascots/mascot_panda_blink.png'),
+    surprised: require('../../assets/mascots/mascot_panda_surprised.png'),
+    shy: require('../../assets/mascots/mascot_panda_shy.png'),
+    love: require('../../assets/mascots/mascot_panda_love.png'),
+    sad: require('../../assets/mascots/mascot_panda_sad.png'),
+    angry: require('../../assets/mascots/mascot_panda_angry.png'),
+    yawn: require('../../assets/mascots/mascot_panda_yawn.png'),
+    phone: require('../../assets/mascots/mascot_panda_phone.png'),
+    gaming: require('../../assets/mascots/mascot_panda_gaming.png'),
+    driving: require('../../assets/mascots/mascot_panda_driving.png'),
+    walking: require('../../assets/mascots/mascot_panda_walking.png'),
+    running: require('../../assets/mascots/mascot_panda_running.png'),
+    working: require('../../assets/mascots/mascot_panda_working.png'),
   },
   cow: {
     idle: require('../../assets/mascots/mascot_cow_idle.png'),
     happy: require('../../assets/mascots/mascot_cow_happy.png'),
+    sleep: require('../../assets/mascots/mascot_cow_sleep.png'),
+    blink: require('../../assets/mascots/mascot_cow_blink.png'),
+    surprised: require('../../assets/mascots/mascot_cow_surprised.png'),
+    shy: require('../../assets/mascots/mascot_cow_shy.png'),
+    love: require('../../assets/mascots/mascot_cow_love.png'),
+    sad: require('../../assets/mascots/mascot_cow_sad.png'),
+    angry: require('../../assets/mascots/mascot_cow_angry.png'),
+    yawn: require('../../assets/mascots/mascot_cow_yawn.png'),
+    phone: require('../../assets/mascots/mascot_cow_phone.png'),
+    gaming: require('../../assets/mascots/mascot_cow_gaming.png'),
+    driving: require('../../assets/mascots/mascot_cow_driving.png'),
+    walking: require('../../assets/mascots/mascot_cow_walking.png'),
+    running: require('../../assets/mascots/mascot_cow_running.png'),
+    working: require('../../assets/mascots/mascot_cow_working.png'),
   },
   dragon: {
     idle: require('../../assets/mascots/mascot_dragon_idle.png'),
     happy: require('../../assets/mascots/mascot_dragon_happy.png'),
+    sleep: require('../../assets/mascots/mascot_dragon_sleep.png'),
+    blink: require('../../assets/mascots/mascot_dragon_blink.png'),
+    surprised: require('../../assets/mascots/mascot_dragon_surprised.png'),
+    shy: require('../../assets/mascots/mascot_dragon_shy.png'),
+    love: require('../../assets/mascots/mascot_dragon_love.png'),
+    sad: require('../../assets/mascots/mascot_dragon_sad.png'),
+    angry: require('../../assets/mascots/mascot_dragon_angry.png'),
+    yawn: require('../../assets/mascots/mascot_dragon_yawn.png'),
+    phone: require('../../assets/mascots/mascot_dragon_phone.png'),
+    gaming: require('../../assets/mascots/mascot_dragon_gaming.png'),
+    driving: require('../../assets/mascots/mascot_dragon_driving.png'),
+    walking: require('../../assets/mascots/mascot_dragon_walking.png'),
+    running: require('../../assets/mascots/mascot_dragon_running.png'),
+    working: require('../../assets/mascots/mascot_dragon_working.png'),
   },
 };
 
 export function getMascotSprite(
   animal: AnimalId,
-  happy = false,
+  poseOrHappy: boolean | MascotPose = false,
 ): ImageSourcePropType {
-  const pair = MASCOT_SPRITES[animal] ?? MASCOT_SPRITES.bunny;
-  return happy ? pair.happy : pair.idle;
+  const set = MASCOT_SPRITES[animal] ?? MASCOT_SPRITES.bunny;
+  if (typeof poseOrHappy === 'boolean') {
+    return poseOrHappy ? set.happy : set.idle;
+  }
+  return set[poseOrHappy] ?? set.idle;
 }
 
 export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
