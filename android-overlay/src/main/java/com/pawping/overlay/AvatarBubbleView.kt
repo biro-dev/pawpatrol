@@ -694,7 +694,7 @@ class AvatarBubbleView(context: Context) : View(context) {
                     val bxBadge = halfS * 0.62f
                     val byBadge = -halfS * 0.62f
                     canvas.drawCircle(bxBadge, byBadge, cr, fill(Color.WHITE))
-                    canvas.drawCircle(bxBadge, byBadge, cr, stroke(circleRingMint, dp(1.5f)))
+                    canvas.drawCircle(bxBadge, byBadge, cr, stroke(ringColor(), dp(1.5f)))
                     drawCenteredText(canvas, count.toString(), bxBadge, byBadge, sp(9f), 0xFF2B6F5F.toInt())
                 }
             }
