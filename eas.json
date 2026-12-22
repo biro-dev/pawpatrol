@@ -14,7 +14,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://qmfbdrjiplgxpjnxanee.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_w3A0JJzljUuZwziD_BNX-w_8H6-OOJi",
         "EXPO_PUBLIC_MAPLIBRE_STYLE_URL": "https://tiles.openfreemap.org/styles/positron",
-        "EXPO_PUBLIC_EAS_PROJECT_ID": "8f3921b7-8757-445d-acda-388c8a42ab5f"
+        "EXPO_PUBLIC_EAS_PROJECT_ID": "37d586f8-dba5-49e3-b67b-82f522b819fe"
       }
     },
     "preview": {
@@ -26,7 +26,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://qmfbdrjiplgxpjnxanee.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_w3A0JJzljUuZwziD_BNX-w_8H6-OOJi",
         "EXPO_PUBLIC_MAPLIBRE_STYLE_URL": "https://tiles.openfreemap.org/styles/positron",
-        "EXPO_PUBLIC_EAS_PROJECT_ID": "8f3921b7-8757-445d-acda-388c8a42ab5f"
+        "EXPO_PUBLIC_EAS_PROJECT_ID": "37d586f8-dba5-49e3-b67b-82f522b819fe"
       }
     },
     "production": {
@@ -35,7 +35,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://qmfbdrjiplgxpjnxanee.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_w3A0JJzljUuZwziD_BNX-w_8H6-OOJi",
         "EXPO_PUBLIC_MAPLIBRE_STYLE_URL": "https://tiles.openfreemap.org/styles/positron",
-        "EXPO_PUBLIC_EAS_PROJECT_ID": "8f3921b7-8757-445d-acda-388c8a42ab5f"
+        "EXPO_PUBLIC_EAS_PROJECT_ID": "37d586f8-dba5-49e3-b67b-82f522b819fe"
       }
     }
   }

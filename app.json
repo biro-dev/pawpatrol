@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "PawPing",
-    "slug": "partner-map",
+    "slug": "biro-dev2",
     "version": "1.0.0",
     "scheme": "partnermap",
     "icon": "./assets/icon.png",
@@ -67,9 +67,9 @@
     ],
     "extra": {
       "eas": {
-        "projectId": "8f3921b7-8757-445d-acda-388c8a42ab5f"
+        "projectId": "37d586f8-dba5-49e3-b67b-82f522b819fe"
       }
     },
-    "owner": "biro-dev"
+    "owner": "biro-dev22"
   }
 }
