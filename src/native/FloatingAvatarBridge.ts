@@ -85,12 +85,14 @@ interface NativeFloatingAvatarModule extends NativeModule {
   consumeRefreshedTokens?(): Promise<string | null>;
   claimBuzzIfUnseen?(buzzId: string): Promise<boolean>;
   markBuzzSeen?(buzzId: string): void;
+  notifyGpsMoving?(): void;
   getDeviceActivity?(): Promise<string>;
   hasUsageStatsPermission?(): Promise<boolean>;
   requestUsageStatsPermission?(): Promise<void>;
 }
 
 const lastBubbleStates: Record<string, FloatingBubbleState> = {};
+const lastSentBubbleJson: Record<string, string> = {};
 let cachedEmitter: NativeEventEmitter | null = null;
 
 function getNativeModule(): NativeFloatingAvatarModule | null {
@@ -258,6 +260,11 @@ export async function updateBubble(state: FloatingBubbleState): Promise<void> {
   const key = normalized.bubbleId ?? normalized.bubbleType;
   lastBubbleStates[key] = normalized;
 
+  const serialized = JSON.stringify(normalized);
+  if (lastSentBubbleJson[key] === serialized) {
+    return;
+  }
+
   const nativeModule = getNativeModule();
   if (!nativeModule) {
     logUnavailable(
@@ -266,7 +273,8 @@ export async function updateBubble(state: FloatingBubbleState): Promise<void> {
     );
     return;
   }
-  await nativeModule.updateBubble(JSON.stringify(normalized));
+  lastSentBubbleJson[key] = serialized;
+  await nativeModule.updateBubble(serialized);
 }
 
 /**
@@ -400,6 +408,7 @@ export async function testBuzzVibration(): Promise<boolean> {
  */
 export async function stopAllBubbles(): Promise<void> {
   Object.keys(lastBubbleStates).forEach((k) => delete lastBubbleStates[k]);
+  Object.keys(lastSentBubbleJson).forEach((k) => delete lastSentBubbleJson[k]);
 
   const nativeModule = getNativeModule();
   if (!nativeModule) {
@@ -489,6 +498,18 @@ export function markBuzzSeen(buzzId: string): void {
   }
   try {
     nativeModule.markBuzzSeen(buzzId);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function notifyGpsMoving(): void {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.notifyGpsMoving !== 'function') {
+    return;
+  }
+  try {
+    nativeModule.notifyGpsMoving();
   } catch {
     // non-fatal
   }
@@ -624,6 +645,7 @@ export const FloatingAvatarBridge = {
   consumeRefreshedTokens,
   claimBuzzIfUnseen,
   markBuzzSeen,
+  notifyGpsMoving,
   getDeviceActivity,
   hasUsageStatsPermission,
   requestUsageStatsPermission,

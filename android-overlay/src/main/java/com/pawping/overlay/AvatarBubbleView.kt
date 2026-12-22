@@ -18,12 +18,14 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.LruCache
 import android.util.TypedValue
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -238,8 +240,11 @@ class AvatarBubbleView(context: Context) : View(context) {
     val avatarRadius: Float get() = mascotSize * 0.46f
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val bitmapCache = HashMap<String, Bitmap?>()
     private val mascotDstRect = RectF()
+    private var preloadedAnimal: String? = null
+    private var screenInteractive: Boolean = true
+    private var exprPopScale: Float = 1f
+    private var exprPopAnimator: ValueAnimator? = null
 
     // ---------------------------------------------------------------- speech bubble
     private val speechTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -380,13 +385,63 @@ class AvatarBubbleView(context: Context) : View(context) {
             when (newState.reaction) {
                 "tap_happy" -> playTapAnimation(withHearts = true)
                 "buzzed", "sos" -> playTapAnimation(withHearts = false)
+                else -> playExpressionPop()
             }
+        }
+        if (preloadedAnimal != newState.animal) {
+            preloadedAnimal = newState.animal
+            preloadAnimalPosesAsync(newState.animal)
         }
         // Cloud thought bubble for active status text (both Partner & Circle Member mascots!)
         val desiredThought = newState.thoughtText?.trim()?.take(MAX_THOUGHT_CHARS)?.takeIf { it.isNotEmpty() }
         syncThoughtBubble(desiredThought)
         updateReactionLoop()
         invalidate()
+    }
+
+    /** Pauses 60fps animations and idle timers while the screen is locked to save battery. */
+    fun setScreenInteractive(interactive: Boolean) {
+        if (screenInteractive == interactive) return
+        screenInteractive = interactive
+        if (!interactive) {
+            removeCallbacks(blinkRunnable)
+            removeCallbacks(endBlinkRunnable)
+            removeCallbacks(scheduleGestureRunnable)
+            blinking = false
+            gestureAnimator?.cancel()
+            activeGesture = IdleGesture.NONE
+            loopAnimator?.cancel()
+            loopAnimator = null
+        } else if (isAttachedToWindow) {
+            updateReactionLoop()
+            removeCallbacks(blinkRunnable)
+            postDelayed(blinkRunnable, 2000L)
+            removeCallbacks(scheduleGestureRunnable)
+            postDelayed(scheduleGestureRunnable, 2400L)
+            invalidate()
+        }
+    }
+
+    private fun playExpressionPop() {
+        if (!screenInteractive) return
+        exprPopAnimator?.cancel()
+        exprPopAnimator = ValueAnimator.ofFloat(0.90f, 1.07f, 1f).apply {
+            duration = 260L
+            interpolator = OvershootInterpolator(1.2f)
+            addUpdateListener {
+                exprPopScale = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (exprPopAnimator === animation) {
+                        exprPopScale = 1f
+                        invalidate()
+                    }
+                }
+            })
+            start()
+        }
     }
 
     private fun syncThoughtBubble(newText: String?) {
@@ -669,6 +724,9 @@ class AvatarBubbleView(context: Context) : View(context) {
         removeCallbacks(hideSpeechRunnable)
         removeCallbacks(scheduleGestureRunnable)
         tapAnimator?.cancel()
+        exprPopAnimator?.cancel()
+        exprPopAnimator = null
+        exprPopScale = 1f
         speechAnimator?.cancel()
         thoughtAnimator?.cancel()
         gestureAnimator?.cancel()
@@ -1041,8 +1099,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(cx + offX, cy + offY)
         canvas.rotate(rot + headTilt * 0.35f)
-        // Pivot squish/stretch at the mascot's grounded base
-        canvas.scale(scaleX, scaleY, 0f, mascotSize * 0.44f)
+        // Pivot squish/stretch + expression-change pop at the mascot's grounded base
+        canvas.scale(scaleX * exprPopScale, scaleY * exprPopScale, 0f, mascotSize * 0.44f)
         if (sprite != null) {
             val halfW = if (isLyingDown) mascotSize * 0.56f else mascotSize * 0.50f
             val halfH = if (isLyingDown) mascotSize * 0.47f else mascotSize * 0.50f
@@ -1092,21 +1150,76 @@ class AvatarBubbleView(context: Context) : View(context) {
         drawHearts(canvas, cx, cy, u)
     }
 
+    private fun safeAnimalKey(animal: String): String = when (animal.lowercase(Locale.ROOT)) {
+        "bunny", "cat", "shiba", "bear", "duck", "frog", "fox", "panda", "cow", "dragon" -> animal.lowercase(Locale.ROOT)
+        else -> "bunny"
+    }
+
     @Suppress("DiscouragedApi")
-    private fun loadMascotBitmap(animal: String, pose: MascotPose): Bitmap? {
-        val safeAnimal = when (animal.lowercase(Locale.ROOT)) {
-            "bunny", "cat", "shiba", "bear", "duck", "frog", "fox", "panda", "cow", "dragon" -> animal.lowercase(Locale.ROOT)
-            else -> "bunny"
-        }
-        val key = "mascot_${safeAnimal}_${pose.key}"
-        if (bitmapCache.containsKey(key)) return bitmapCache[key]
+    private fun decodeMascotSampled(key: String): Bitmap? {
         val resId = resources.getIdentifier(key, "drawable", context.packageName)
-        val bmp = if (resId != 0) BitmapFactory.decodeResource(resources, resId) else null
-        if (bmp != null) {
-            bitmapCache[key] = bmp
-            return bmp
+        if (resId == 0) return null
+        val opts = BitmapFactory.Options().apply {
+            // Mascot renders at ~78dp (~200-235px); downsampling 512->256 saves 75% RAM & 70% decode time
+            inSampleSize = 2
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        bitmapCache[key] = null
+        return BitmapFactory.decodeResource(resources, resId, opts)
+    }
+
+    private fun preloadAnimalPosesAsync(animal: String) {
+        val safe = safeAnimalKey(animal)
+        val appRes = resources
+        val pkg = context.packageName
+        try {
+            spritePreloadExecutor.execute {
+                for (pose in MascotPose.values()) {
+                    val key = "mascot_${safe}_${pose.key}"
+                    if (sharedBitmapCache.get(key) != null || missingSpriteKeys.contains(key)) continue
+                    @Suppress("DiscouragedApi")
+                    val resId = appRes.getIdentifier(key, "drawable", pkg)
+                    if (resId == 0) {
+                        missingSpriteKeys.add(key)
+                        continue
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = 2
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val bmp = try {
+                        BitmapFactory.decodeResource(appRes, resId, opts)
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    }
+                    if (bmp != null) {
+                        sharedBitmapCache.put(key, bmp)
+                    } else {
+                        missingSpriteKeys.add(key)
+                    }
+                }
+                post { invalidate() }
+            }
+        } catch (_: Exception) {
+            // non-fatal
+        }
+    }
+
+    private fun loadMascotBitmap(animal: String, pose: MascotPose): Bitmap? {
+        val safeAnimal = safeAnimalKey(animal)
+        val key = "mascot_${safeAnimal}_${pose.key}"
+        sharedBitmapCache.get(key)?.let { return it }
+        if (!missingSpriteKeys.contains(key)) {
+            val bmp = try {
+                decodeMascotSampled(key)
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+            if (bmp != null) {
+                sharedBitmapCache.put(key, bmp)
+                return bmp
+            }
+            missingSpriteKeys.add(key)
+        }
         return if (pose != MascotPose.IDLE) loadMascotBitmap(safeAnimal, MascotPose.IDLE) else null
     }
 
@@ -1119,7 +1232,7 @@ class AvatarBubbleView(context: Context) : View(context) {
     }
 
     private fun updateReactionLoop() {
-        val need = isAttachedToWindow
+        val need = isAttachedToWindow && screenInteractive
         if (need && loopAnimator == null) {
             loopAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 2400L
@@ -2793,5 +2906,17 @@ class AvatarBubbleView(context: Context) : View(context) {
         private const val HEART_LIFE_MS = 800f
         private const val MAX_SPEECH_CHARS = 140
         private const val MAX_THOUGHT_CHARS = 80
+
+        // Shared cross-bubble LRU cache (24 MB cap -> holds ~96 downsampled 256x256 sprites across all mascots!)
+        private val sharedBitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+        private val missingSpriteKeys = java.util.Collections.synchronizedSet(HashSet<String>())
+        private val spritePreloadExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "PawPingSpriteLoader").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
+        }
     }
 }

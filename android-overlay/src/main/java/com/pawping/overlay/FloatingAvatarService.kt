@@ -122,9 +122,18 @@ class FloatingAvatarService : Service() {
         private const val POLL_INTERVAL_ACTIVE_MS = 3500L
         private const val POLL_INTERVAL_IDLE_MS = 12000L
         private const val SCREEN_OFF_ALARM_POLL_MS = 45000L
-        private const val PARTNER_SYNC_INTERVAL_MS = 10000L
+        private const val PARTNER_SYNC_INTERVAL_MS = 3500L
         private const val OWN_HEARTBEAT_INTERVAL_MS = 45000L
+        private const val GPS_MOVING_GRACE_MS = 90_000L
         private const val STALE_LOCATION_MS = 15 * 60 * 1000L
+
+        /** Timestamp (elapsedRealtime) of the last active GPS moving fix (walking/running/driving). */
+        @Volatile
+        var lastGpsMovingElapsedMs: Long = 0L
+
+        fun markGpsMovingNow() {
+            lastGpsMovingElapsedMs = SystemClock.elapsedRealtime()
+        }
         private const val RECENT_STATUS_AWAKE_MS = 5 * 60 * 1000L
         private const val MAX_CURSOR_AGE_MS = 12L * 60L * 60L * 1000L
 
@@ -847,16 +856,25 @@ class FloatingAvatarService : Service() {
                     OverlayRestartReceiver.cancelWakePollAlarm(applicationContext)
                     enqueueOwnPresenceHeartbeat(forceImmediate = true)
                     handler.post {
-                        if (!destroyed && holders.isNotEmpty()) {
-                            handler.removeCallbacks(pollRunnable)
-                            pollerScheduled = false
-                            runNativePollTick()
-                            scheduleNextPoll()
+                        if (!destroyed) {
+                            holders.values.forEach { it.view.setScreenInteractive(true) }
+                            if (holders.isNotEmpty()) {
+                                handler.removeCallbacks(pollRunnable)
+                                pollerScheduled = false
+                                runNativePollTick()
+                                scheduleNextPoll()
+                            }
                         }
                     }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    // Immediately publish "sleeping" so Partner & Circle friends see the pet lay down without lag!
+                    // Pause 60fps overlay animations while screen is off (0% GPU/CPU drain!)
+                    handler.post {
+                        if (!destroyed) {
+                            holders.values.forEach { it.view.setScreenInteractive(false) }
+                        }
+                    }
+                    // Immediately publish "sleeping" (unless GPS confirms user is actively walking/driving!)
                     enqueueOwnPresenceHeartbeat(forceImmediate = true)
                 }
             }
@@ -1874,12 +1892,17 @@ class FloatingAvatarService : Service() {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         val nowIso = sdf.format(Date(System.currentTimeMillis()))
-        val body = JSONObject().apply {
-            put("movement_state", activity)
+        val recentlyMovingByGps = lastGpsMovingElapsedMs > 0L && (nowElapsed - lastGpsMovingElapsedMs) in 0L until GPS_MOVING_GRACE_MS
+        val bodyObj = JSONObject().apply {
+            // Never overwrite active walking/running/driving from GPS with sleeping/using_phone while phone is in pocket!
+            if (!recentlyMovingByGps) {
+                put("movement_state", activity)
+            }
             put("battery_level", batLevel)
             put("is_charging", isCharging)
             put("updated_at", nowIso)
-        }.toString()
+        }
+        val body = bodyObj.toString()
 
         val uidEnc = URLEncoder.encode(userId, "UTF-8")
         val groupFilter = URLEncoder.encode("(${shareIds.joinToString(",")})", "UTF-8")

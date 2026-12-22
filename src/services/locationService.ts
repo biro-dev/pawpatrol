@@ -208,6 +208,13 @@ export async function publishLocation(groupIds: string[], sample: LocationSample
     accuracy: sample.accuracy,
     deviceActivity,
   });
+  if (
+    movementState === 'walking' ||
+    movementState === 'running' ||
+    movementState === 'driving'
+  ) {
+    FloatingAvatarBridge.notifyGpsMoving();
+  }
   // Always use wall-clock publish time so cached Android GPS fixes never make the user appear stale/sleeping
   const updatedAt = new Date().toISOString();
 

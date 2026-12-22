@@ -56,8 +56,13 @@ export const QuickStatusRow: React.FC<QuickStatusRowProps> = React.memo(
     useEffect(() => {
       setCustomText('');
       setEmojiPickerOpen(false);
-      setSelectedEmoji(activeEmoji ?? CUSTOM_STATUS_EMOJIS[0]);
-    }, [contextKey, activeEmoji]);
+    }, [contextKey]);
+
+    useEffect(() => {
+      if (activeEmoji) {
+        setSelectedEmoji(activeEmoji);
+      }
+    }, [activeEmoji]);
 
     const canSend = !disabled && !isSending && customText.trim().length > 0;
 

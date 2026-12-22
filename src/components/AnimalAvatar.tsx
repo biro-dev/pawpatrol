@@ -128,6 +128,26 @@ export const AnimalAvatar: React.FC<AnimalAvatarProps> = React.memo(({
   const holdAnimRef = useRef<Animated.CompositeAnimation | null>(null);
   const longPressFiredRef = useRef(false);
   const happyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevReactionRef = useRef<AvatarReaction>(reaction);
+
+  // Smooth spring micro-pop whenever the mascot's expression/mood changes
+  useEffect(() => {
+    if (prevReactionRef.current === reaction) return;
+    prevReactionRef.current = reaction;
+    Animated.sequence([
+      Animated.timing(scaleAnim, {
+        toValue: 0.92,
+        duration: 70,
+        useNativeDriver: true,
+      }),
+      Animated.spring(scaleAnim, {
+        toValue: 1,
+        friction: 5,
+        tension: 190,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [reaction, scaleAnim]);
 
   // Ambient reaction animations (walking bob, buzzed/sos pulse)
   useEffect(() => {
@@ -489,6 +509,7 @@ export const AnimalAvatar: React.FC<AnimalAvatarProps> = React.memo(({
               animal,
               resolveInAppMascotPose(reaction, isHappyTap),
             )}
+            fadeDuration={0}
             style={{
               width: Math.round(size * 0.92),
               height: Math.round(size * 0.92),

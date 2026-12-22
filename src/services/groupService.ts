@@ -579,15 +579,66 @@ export async function clearStatus(groupIds: string[]): Promise<void> {
   );
 }
 
-/** Live status updates for a group. Callback gets all currently-active statuses. */
+/** Live status updates for a group. Applies Realtime payloads directly with 0ms extra HTTP round-trips. */
 export function subscribeToStatuses(groupId: string, onChange: (statuses: UserStatus[]) => void): () => void {
-  const refresh = () => {
-    fetchStatuses(groupId).then(onChange).catch((e) => console.warn('[groupService] statuses refresh', e));
-  };
   if (!isSupabaseConfigured()) {
+    const refresh = () => {
+      fetchStatuses(groupId).then(onChange).catch((e) => console.warn('[groupService] statuses refresh', e));
+    };
     return demoChanged.subscribe((e) => {
       if (e.groupId === groupId) refresh();
     });
   }
-  return subscribeToTable('statuses', `group_id=eq.${groupId}`, refresh);
+
+  const byUser = new Map<string, UserStatus>();
+  const realtimeTouched = new Set<string>();
+  let active = true;
+  const flush = () => {
+    if (!active) return;
+    const now = Date.now();
+    const list: UserStatus[] = [];
+    byUser.forEach((st, uid) => {
+      if (isStatusActive(st, now)) {
+        list.push(st);
+      } else {
+        byUser.delete(uid);
+      }
+    });
+    onChange(list);
+  };
+
+  fetchStatuses(groupId)
+    .then((rows) => {
+      if (!active) return;
+      rows.forEach((r) => {
+        if (realtimeTouched.has(r.userId)) return;
+        byUser.set(r.userId, r);
+      });
+      flush();
+    })
+    .catch((e) => console.warn('[groupService] statuses initial fetch', e));
+
+  const unsubscribe = subscribeToTable<StatusRow>('statuses', `group_id=eq.${groupId}`, (change) => {
+    if (change.eventType === 'DELETE') {
+      const uid = change.old?.user_id;
+      if (uid) {
+        realtimeTouched.add(uid);
+        byUser.delete(uid);
+      }
+    } else if (change.new?.user_id) {
+      realtimeTouched.add(change.new.user_id);
+      const mapped = mapStatus(change.new);
+      if (isStatusActive(mapped)) {
+        byUser.set(mapped.userId, mapped);
+      } else {
+        byUser.delete(mapped.userId);
+      }
+    }
+    flush();
+  });
+
+  return () => {
+    active = false;
+    unsubscribe();
+  };
 }

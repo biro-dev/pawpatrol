@@ -423,6 +423,11 @@ class FloatingAvatarModule(
     }
 
     @ReactMethod
+    fun notifyGpsMoving() {
+        FloatingAvatarService.markGpsMovingNow()
+    }
+
+    @ReactMethod
     fun getDeviceActivity(promise: Promise) {
         try {
             promise.resolve(DeviceActivityHelper.getDeviceActivity(reactApplicationContext))

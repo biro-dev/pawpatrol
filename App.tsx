@@ -923,7 +923,7 @@ export default function App() {
             : 0;
         if (profile?.id) {
           void refreshGroups();
-          if (awayMs > 5_000) {
+          if (awayMs > 2_000) {
             setResyncTick((t) => t + 1);
             const allGroupIds = [
               ...(partnerGroup?.id ? [partnerGroup.id] : []),
@@ -2332,12 +2332,30 @@ export default function App() {
           'short',
           target,
           ev.groupId ?? undefined,
-        ).catch(() => {
-          // Ignore BuzzCooldownError / unpaired errors on rapid playful taps
-        });
+        )
+          .then(() => {
+            const name =
+              ev.bubbleType === 'partner'
+                ? partnerPerson?.displayName
+                : ev.groupId && ev.memberId
+                  ? (friendsByCircle[ev.groupId] ?? []).find(
+                      (f) => f.userId === ev.memberId,
+                    )?.displayName
+                  : null;
+            const first = name?.trim().split(/\s+/)[0];
+            void FloatingAvatarBridge.showSpeechBubble(
+              ev.bubbleType,
+              first ? `Buzzed ${first}! 🐾` : 'Buzzed! 🐾',
+              2000,
+              ev.bubbleId,
+            );
+          })
+          .catch(() => {
+            // Ignore BuzzCooldownError / unpaired errors on rapid playful taps
+          });
       }
     });
-  }, [handleSendBuzz, partnerPerson]);
+  }, [handleSendBuzz, partnerPerson, friendsByCircle]);
 
   const applyOptimisticStatus = useCallback(
     (
