@@ -6,6 +6,7 @@ ios/
 .env
 .env.local
 *.jks
+credentials.json
 *.apk
 *.p8
 *.p12
