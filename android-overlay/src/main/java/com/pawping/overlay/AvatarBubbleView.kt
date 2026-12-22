@@ -72,7 +72,7 @@ data class BubbleState(
         put("reaction", reaction)
         put("speechText", if (includeSpeech) (speechText ?: JSONObject.NULL) else JSONObject.NULL)
         put("speechDurationMs", speechDurationMs)
-        put("thoughtText", if (!isCircle) (thoughtText ?: JSONObject.NULL) else JSONObject.NULL)
+        put("thoughtText", thoughtText ?: JSONObject.NULL)
     }.toString()
 
     companion object {
@@ -107,7 +107,7 @@ data class BubbleState(
                 reaction = str("reaction") ?: "idle",
                 speechText = str("speechText"),
                 speechDurationMs = num("speechDurationMs")?.toLong()?.takeIf { it > 0 } ?: DEFAULT_SPEECH_MS,
-                thoughtText = if (normalizedType == TYPE_PARTNER) str("thoughtText") else null,
+                thoughtText = str("thoughtText"),
             )
         }
     }
@@ -207,7 +207,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         set(value) {
             if (field != value) {
                 field = value
-                if (thoughtLayout != null && !state.isCircle) {
+                if (thoughtLayout != null) {
                     notifyLayoutChanged()
                 } else {
                     invalidate()
@@ -289,7 +289,7 @@ class AvatarBubbleView(context: Context) : View(context) {
     private val puffPath = Path()
 
     val isSpeechVisible: Boolean get() = speechLayout != null
-    val isThoughtVisible: Boolean get() = speechLayout == null && !isDragging && thoughtLayout != null && !state.isCircle
+    val isThoughtVisible: Boolean get() = speechLayout == null && !isDragging && thoughtLayout != null
     val hasActiveBubble: Boolean get() = speechLayout != null || isThoughtVisible
 
     // ---------------------------------------------------------------- animation state
@@ -311,7 +311,7 @@ class AvatarBubbleView(context: Context) : View(context) {
     private var gestureAnimator: ValueAnimator? = null
     private val scheduleGestureRunnable: Runnable = object : Runnable {
         override fun run() {
-            val allowIdle = state.isCircle || state.reaction == "idle"
+            val allowIdle = state.reaction == "idle"
             if (isAttachedToWindow && tapElapsedMs < 0f && !isDragging && allowIdle && state.reaction != "sos") {
                 playRandomIdleGesture()
             }
@@ -382,12 +382,8 @@ class AvatarBubbleView(context: Context) : View(context) {
                 "buzzed", "sos" -> playTapAnimation(withHearts = false)
             }
         }
-        // Strictly Partner-only persistent cloud thought bubble for status text
-        val desiredThought = if (!newState.isCircle) {
-            newState.thoughtText?.trim()?.take(MAX_THOUGHT_CHARS)?.takeIf { it.isNotEmpty() }
-        } else {
-            null
-        }
+        // Cloud thought bubble for active status text (both Partner & Circle Member mascots!)
+        val desiredThought = newState.thoughtText?.trim()?.take(MAX_THOUGHT_CHARS)?.takeIf { it.isNotEmpty() }
         syncThoughtBubble(desiredThought)
         updateReactionLoop()
         invalidate()
@@ -807,8 +803,8 @@ class AvatarBubbleView(context: Context) : View(context) {
         var earBob = sin(loopT * twoPi) * 3.2f
         var tailWag = sin(loopT * twoPi * 2f) * 14f
 
-        val partnerAction = if (!state.isCircle && !isDragging && tapElapsedMs < 0f) state.reaction else null
-        val allowIdleGesture = partnerAction == null || partnerAction == "idle"
+        val liveAction = if (!isDragging && tapElapsedMs < 0f) state.reaction else null
+        val allowIdleGesture = liveAction == null || liveAction == "idle"
         val resolvedPose = resolveMascotPose(allowIdleGesture)
         val isLyingDown = resolvedPose == MascotPose.SLEEP
 
@@ -828,9 +824,9 @@ class AvatarBubbleView(context: Context) : View(context) {
                     val step = abs(sin(pace))
                     offY = -dp(4.2f) * step
                     offX = dp(1.8f) * sin(pace)
-                    rot = if (!state.isCircle) 8.5f + 4.5f * sin(pace) else 4.5f * sin(pace)
-                    scaleX = if (!state.isCircle) 1.07f + 0.04f * step else 1f
-                    scaleY = if (!state.isCircle) 0.92f - 0.03f * step else 1f
+                    rot = 8.5f + 4.5f * sin(pace)
+                    scaleX = 1.07f + 0.04f * step
+                    scaleY = 0.92f - 0.03f * step
                     tailWag = sin(pace) * 24f
                 }
                 "walking" -> {
@@ -838,20 +834,16 @@ class AvatarBubbleView(context: Context) : View(context) {
                     val step = abs(sin(pace))
                     offY = -dp(2.6f) * step
                     offX = dp(1.2f) * sin(pace)
-                    rot = if (!state.isCircle) 5.5f + 3.2f * sin(pace) else 3.5f * sin(pace)
-                    scaleX = if (!state.isCircle) 1.04f + 0.025f * step else 1f
-                    scaleY = if (!state.isCircle) 0.95f - 0.02f * step else 1f
+                    rot = 5.5f + 3.2f * sin(pace)
+                    scaleX = 1.04f + 0.025f * step
+                    scaleY = 0.95f - 0.02f * step
                     tailWag = sin(pace) * 18f
                 }
                 "driving" -> {
                     val pedal = loopT * twoPi * 3f
                     offX = dp(0.7f) * sin(pedal * 2f)
-                    offY = if (!state.isCircle) {
-                        -dp(5.5f) - dp(1.3f) * abs(sin(pedal))
-                    } else {
-                        -dp(0.6f) * abs(sin(loopT * twoPi * 6f))
-                    }
-                    rot = if (!state.isCircle) 3.8f + 1.8f * sin(pedal) else 0f
+                    offY = -dp(5.5f) - dp(1.3f) * abs(sin(pedal))
+                    rot = 3.8f + 1.8f * sin(pedal)
                 }
                 "using_phone" -> {
                     val breath = sin(loopT * twoPi)
@@ -1036,9 +1028,9 @@ class AvatarBubbleView(context: Context) : View(context) {
             fill(0xFF3A2E39.toInt()).apply { alpha = shadowAlpha },
         )
 
-        // Cozy pillow/backdrop (Partner live actions OR autonomous CATNAP cushion)
-        if (partnerAction != null) {
-            drawPartnerActionBack(canvas, cx, cy, baseY, u, partnerAction)
+        // Cozy pillow/backdrop (live actions for Partner & Circle Members OR autonomous CATNAP cushion)
+        if (liveAction != null) {
+            drawPartnerActionBack(canvas, cx, cy, baseY, u, liveAction)
         } else if (isLyingDown) {
             drawSleepingPillow(canvas, cx, baseY, isPartnerSleep = false)
         }
@@ -1075,9 +1067,9 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
         canvas.restore()
 
-        // Partner-only live action foreground props (blanket, glowing phone, laptop, mini bike, crawling paws, controller)
-        if (partnerAction != null && partnerAction != "idle") {
-            drawPartnerActionFront(canvas, cx + offX * 0.5f, cy + offY * 0.6f, baseY, u, partnerAction)
+        // Live action foreground props (blanket, glowing phone, laptop, mini bike, crawling paws, controller)
+        if (liveAction != null && liveAction != "idle") {
+            drawPartnerActionFront(canvas, cx + offX * 0.5f, cy + offY * 0.6f, baseY, u, liveAction)
         }
 
         // Autonomous idle mini-activity animated props (boba, snack, headphones, butterfly, juggling stars, etc.)
@@ -1088,13 +1080,13 @@ class AvatarBubbleView(context: Context) : View(context) {
         // Animated emotion effects (hearts for love, teardrop for sad, anger mark for angry, sparkles for shy, ! for drag/SOS)
         drawEmotionEffects(canvas, cx, cy, baseY, u, resolvedPose)
 
-        // Clean battery-only micro-pill tucked below the mascot (NO emoji on bottom of mascot!)
+        // Clean micro-pill tucked below the mascot (short name on circle members + battery %, NO bottom emoji!)
         drawMicroPill(canvas, cx, baseY + dp(20f))
 
         if (isLyingDown) drawSleepyZ(canvas, cx, cy, u, isPartnerSleep = (state.reaction == "sleepy"))
         if (speechLayout != null) {
             drawSpeech(canvas)
-        } else if (!state.isCircle && !isDragging && thoughtLayout != null) {
+        } else if (!isDragging && thoughtLayout != null) {
             drawThoughtBubble(canvas)
         }
         drawHearts(canvas, cx, cy, u)
@@ -2474,20 +2466,28 @@ class AvatarBubbleView(context: Context) : View(context) {
         }
     }
 
-    // ---------------------------------------------------------------- battery-only micro-pill below feet (no bottom emoji!)
+    // ---------------------------------------------------------------- clean micro-pill below feet (short name on circle members + battery %, no bottom emoji!)
 
     private fun drawMicroPill(canvas: Canvas, cx: Float, pcy: Float) {
-        val level = state.batteryLevel ?: return
+        val level = state.batteryLevel
+        val shortName = if (state.isCircle) {
+            state.label.trim().split(Regex("\\s+")).firstOrNull()?.take(8)?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        if (level == null && shortName == null) return
 
         val padX = dp(6f)
         val pillH = dp(15f)
         val gap = dp(3f)
-        val iconW = dp(10f)
+        val iconW = if (level != null) dp(10f) else 0f
         val iconH = dp(5.5f)
-        val label = (if (state.isCharging) "⚡" else "") + "$level%"
-        textPaint.textSize = sp(9.2f)
-        val textW = textPaint.measureText(label)
-        val contentW = iconW + gap + textW
+        val batText = if (level != null) (if (state.isCharging) "⚡" else "") + "$level%" else null
+        textPaint.textSize = sp(9.0f)
+        val nameW = if (shortName != null) textPaint.measureText(shortName) else 0f
+        val batW = if (batText != null) textPaint.measureText(batText) else 0f
+        val sepW = if (shortName != null && level != null) dp(5f) else 0f
+        val contentW = nameW + sepW + (if (level != null) iconW + gap + batW else 0f)
 
         val pillW = max(dp(26f), padX * 2f + contentW)
         val left = cx - pillW / 2f
@@ -2498,8 +2498,12 @@ class AvatarBubbleView(context: Context) : View(context) {
         canvas.drawRoundRect(tmpRect2, pillH / 2f, pillH / 2f, fill(0x18000000))
         canvas.drawRoundRect(tmpRect, pillH / 2f, pillH / 2f, fill(0xF5FFFFFF.toInt()))
 
-        val borderColor = if (state.reaction == "sos") sosRed else batteryColor(level)
-        val pulse = if (state.isCharging || level <= 15) {
+        val borderColor = when {
+            state.reaction == "sos" -> sosRed
+            level != null -> batteryColor(level)
+            else -> ringColor()
+        }
+        val pulse = if (level != null && (state.isCharging || level <= 15)) {
             0.55f + 0.45f * abs(sin(loopT * PI.toFloat() * 2f))
         } else {
             1f
@@ -2511,21 +2515,31 @@ class AvatarBubbleView(context: Context) : View(context) {
             stroke(borderColor, dp(1.15f)).apply { alpha = (255 * pulse).roundToInt() },
         )
 
-        val cursorX = left + padX
-        val bColor = batteryColor(level)
-        tmpRect.set(cursorX, pcy - iconH / 2f, cursorX + iconW - dp(1.5f), pcy + iconH / 2f)
-        canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), stroke(0xFF7A6B78.toInt(), dp(1f)))
-        val fillW = (tmpRect.width() - dp(2f)) * (level / 100f).coerceIn(0.08f, 1f)
-        tmpRect2.set(tmpRect.left + dp(1f), tmpRect.top + dp(1f), tmpRect.left + dp(1f) + fillW, tmpRect.bottom - dp(1f))
-        canvas.drawRect(tmpRect2, fill(bColor))
-        canvas.drawRect(
-            cursorX + iconW - dp(1.5f),
-            pcy - dp(1.3f),
-            cursorX + iconW - dp(0.3f),
-            pcy + dp(1.3f),
-            fill(0xFF7A6B78.toInt()),
-        )
-        drawCenteredText(canvas, label, cursorX + iconW + gap + textW / 2f, pcy, sp(9.2f), darken(bColor, 0.8f))
+        var cursorX = left + padX
+        if (shortName != null) {
+            drawCenteredText(canvas, shortName, cursorX + nameW / 2f, pcy, sp(9.0f), 0xFF3A2E39.toInt())
+            cursorX += nameW
+            if (level != null) {
+                canvas.drawCircle(cursorX + sepW / 2f, pcy, dp(1.1f), fill(0xFFA095A0.toInt()))
+                cursorX += sepW
+            }
+        }
+        if (level != null && batText != null) {
+            val bColor = batteryColor(level)
+            tmpRect.set(cursorX, pcy - iconH / 2f, cursorX + iconW - dp(1.5f), pcy + iconH / 2f)
+            canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), stroke(0xFF7A6B78.toInt(), dp(1f)))
+            val fillW = (tmpRect.width() - dp(2f)) * (level / 100f).coerceIn(0.08f, 1f)
+            tmpRect2.set(tmpRect.left + dp(1f), tmpRect.top + dp(1f), tmpRect.left + dp(1f) + fillW, tmpRect.bottom - dp(1f))
+            canvas.drawRect(tmpRect2, fill(bColor))
+            canvas.drawRect(
+                cursorX + iconW - dp(1.5f),
+                pcy - dp(1.3f),
+                cursorX + iconW - dp(0.3f),
+                pcy + dp(1.3f),
+                fill(0xFF7A6B78.toInt()),
+            )
+            drawCenteredText(canvas, batText, cursorX + iconW + gap + batW / 2f, pcy, sp(9.0f), darken(bColor, 0.8f))
+        }
     }
 
     private fun drawCenteredText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
@@ -2707,7 +2721,7 @@ class AvatarBubbleView(context: Context) : View(context) {
 
     private fun drawThoughtBubble(canvas: Canvas) {
         val layout = thoughtLayout ?: return
-        if (state.isCircle || thoughtAppear <= 0.01f) return
+        if (thoughtAppear <= 0.01f) return
         computeThoughtRect(thoughtRect)
 
         val bobY = if (isDragging) 0f else sin(loopT * (2 * PI).toFloat()) * dp(1.0f)
@@ -2733,7 +2747,7 @@ class AvatarBubbleView(context: Context) : View(context) {
         val a = thoughtAppear.coerceIn(0f, 1f)
         val alpha = (a * 255).roundToInt()
         val s = 0.72f + 0.28f * thoughtAppear
-        val cleanBorder = 0xFFFFB2C8.toInt()
+        val cleanBorder = if (state.isCircle) 0xFF9BE4D1.toInt() else 0xFFFFB2C8.toInt()
 
         canvas.save()
         canvas.translate(0f, bobY)

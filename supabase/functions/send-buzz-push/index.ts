@@ -25,8 +25,8 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 type BuzzPattern = 'short' | 'double' | 'heartbeat' | 'sos';
 
 const VIBRATION_MS: Record<BuzzPattern, number[]> = {
-  short: [0, 180, 70, 220],
-  double: [0, 160, 90, 200],
+  short: [0, 220, 80, 260],
+  double: [0, 180, 90, 220],
   heartbeat: [0, 140, 90, 160, 420, 140, 90, 160],
   sos: [0, 200, 100, 200, 100, 200, 300, 600, 100, 600, 100, 600, 300, 200, 100, 200, 100, 200],
 };
@@ -156,7 +156,7 @@ Deno.serve(async (req: Request) => {
     body: speechText,
     data,
     priority: 'high',
-    channelId: isSos ? 'buzz-sos' : 'buzz-normal',
+    channelId: isSos ? 'buzz-sos-v2' : 'buzz-normal-v2',
     sound: 'default',
     ttl: isSos ? 600 : 120,
   }));

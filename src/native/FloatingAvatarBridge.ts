@@ -12,6 +12,15 @@ export interface FloatingAvatarEvent {
   bubbleType: GroupType;
   bubbleId?: string;
   groupId?: string | null;
+  memberId?: string | null;
+}
+
+export interface TrackedOverlayTarget {
+  holderKey: string;
+  groupId: string;
+  userId: string;
+  name?: string;
+  isPartner?: boolean;
 }
 
 export interface NativeBuzzContext {
@@ -26,6 +35,8 @@ export interface NativeBuzzContext {
   circleGroupId: string | null;
   circleUserIds: string[];
   circles?: Array<{ groupId: string; name?: string; userIds: string[] }>;
+  trackedTargets?: TrackedOverlayTarget[];
+  shareGroupIds?: string[];
 }
 
 export interface DeviceBackgroundInfo {
@@ -65,6 +76,9 @@ interface NativeFloatingAvatarModule extends NativeModule {
     patternMs: number[],
     urgent: boolean,
   ): Promise<void>;
+  getVibrateInSilentMode?(): Promise<boolean>;
+  setVibrateInSilentMode?(enabled: boolean): Promise<void>;
+  testBuzzVibration?(): Promise<boolean>;
   stopAllBubbles(): Promise<void>;
   syncBuzzContext?(contextJson: string): Promise<void>;
   setJsActive?(active: boolean): void;
@@ -130,10 +144,9 @@ function normalizeBubbleState(state: FloatingBubbleState): FloatingBubbleState {
       state.speechDurationMs > 0
         ? Math.round(state.speechDurationMs)
         : DEFAULT_SPEECH_DURATION_MS,
-    thoughtText:
-      bubbleType === 'partner' && state.thoughtText?.trim()
-        ? state.thoughtText.trim().slice(0, 80)
-        : null,
+    thoughtText: state.thoughtText?.trim()
+      ? state.thoughtText.trim().slice(0, 80)
+      : null,
   };
 }
 
@@ -349,6 +362,39 @@ export async function triggerBackgroundVibration(
   await nativeModule.triggerBackgroundVibration(sanitized);
 }
 
+export async function getVibrateInSilentMode(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.getVibrateInSilentMode !== 'function') {
+    return true;
+  }
+  try {
+    return Boolean(await nativeModule.getVibrateInSilentMode());
+  } catch {
+    return true;
+  }
+}
+
+export async function setVibrateInSilentMode(enabled: boolean): Promise<void> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.setVibrateInSilentMode !== 'function') {
+    return;
+  }
+  await nativeModule.setVibrateInSilentMode(Boolean(enabled));
+}
+
+export async function testBuzzVibration(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.testBuzzVibration !== 'function') {
+    logUnavailable('testBuzzVibration');
+    return false;
+  }
+  try {
+    return Boolean(await nativeModule.testBuzzVibration());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Hides both `partner` and `circle` bubbles and stops `FloatingAvatarService`.
  */
@@ -523,13 +569,18 @@ export function addFloatingAvatarListener(
         typeof record.bubbleId === 'string' && record.bubbleId.trim()
           ? record.bubbleId.trim()
           : bubbleType;
+      const circleParts = bubbleId.startsWith('circle:')
+        ? bubbleId.slice('circle:'.length).split(':')
+        : [];
       const groupId =
         typeof record.groupId === 'string' && record.groupId.trim()
           ? record.groupId.trim()
-          : bubbleId.startsWith('circle:')
-            ? bubbleId.slice('circle:'.length)
-            : null;
-      listener({ event, bubbleType, bubbleId, groupId });
+          : (circleParts[0]?.trim() || null);
+      const memberId =
+        typeof record.memberId === 'string' && record.memberId.trim()
+          ? record.memberId.trim()
+          : (circleParts[1]?.trim() || null);
+      listener({ event, bubbleType, bubbleId, groupId, memberId });
     },
   );
 
@@ -542,11 +593,11 @@ export function addFloatingAvatarListener(
  * Convenience listener invoked when the user drags a floating bubble onto the `×` dismiss target.
  */
 export function addBubbleDismissListener(
-  onDismissed: (bubbleType: GroupType, groupId?: string | null) => void,
+  onDismissed: (bubbleType: GroupType, groupId?: string | null, memberId?: string | null) => void,
 ): () => void {
   return addFloatingAvatarListener((payload) => {
     if (payload.event === 'dismissed') {
-      onDismissed(payload.bubbleType, payload.groupId ?? null);
+      onDismissed(payload.bubbleType, payload.groupId ?? null, payload.memberId ?? null);
     }
   });
 }
@@ -564,6 +615,9 @@ export const FloatingAvatarBridge = {
   hideBubble,
   showSpeechBubble,
   triggerBackgroundVibration,
+  getVibrateInSilentMode,
+  setVibrateInSilentMode,
+  testBuzzVibration,
   stopAllBubbles,
   syncBuzzContext,
   setJsActive,

@@ -1,6 +1,6 @@
 import { DistanceUnit, MovementState } from '../types/models';
 
-const DEFAULT_STALE_THRESHOLD_MS = 5 * 60 * 1_000;
+const DEFAULT_STALE_THRESHOLD_MS = 15 * 60 * 1_000;
 const MPS_TO_KMH = 3.6;
 const MPS_TO_MPH = 2.23693629;
 const MAX_RELIABLE_ACCURACY_M = 45;

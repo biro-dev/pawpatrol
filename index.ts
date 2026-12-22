@@ -17,7 +17,9 @@ setBackgroundBuzzHandler(async (payload) => {
   await FloatingAvatarBridge.restoreBubblesIfEnabled();
   const bubbleId =
     payload.groupType === 'circle' && payload.groupId
-      ? `circle:${payload.groupId}`
+      ? payload.fromUserId
+        ? `circle:${payload.groupId}:${payload.fromUserId}`
+        : `circle:${payload.groupId}`
       : 'partner';
   await FloatingAvatarBridge.showSpeechBubble(
     payload.groupType,

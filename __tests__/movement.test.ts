@@ -81,22 +81,22 @@ describe('movement utilities', () => {
   });
 
   describe('isLocationStale', () => {
-    const now = Date.parse('2026-12-20T12:10:00.000Z');
+    const now = Date.parse('2026-12-20T12:20:00.000Z');
 
-    it('returns false within default 5-minute threshold (inclusive)', () => {
-      expect(isLocationStale('2026-12-20T12:08:00.000Z', now)).toBe(false);
+    it('returns false within default 15-minute threshold (inclusive)', () => {
+      expect(isLocationStale('2026-12-20T12:12:00.000Z', now)).toBe(false);
       expect(isLocationStale('2026-12-20T12:05:00.000Z', now)).toBe(false);
     });
 
-    it('returns true beyond default 5-minute threshold', () => {
+    it('returns true beyond default 15-minute threshold', () => {
       expect(isLocationStale('2026-12-20T12:04:59.999Z', now)).toBe(true);
     });
 
     it('respects custom threshold', () => {
-      expect(isLocationStale('2026-12-20T12:09:00.000Z', now, 30_000)).toBe(
+      expect(isLocationStale('2026-12-20T12:19:00.000Z', now, 30_000)).toBe(
         true,
       );
-      expect(isLocationStale('2026-12-20T12:09:40.000Z', now, 30_000)).toBe(
+      expect(isLocationStale('2026-12-20T12:19:40.000Z', now, 30_000)).toBe(
         false,
       );
     });

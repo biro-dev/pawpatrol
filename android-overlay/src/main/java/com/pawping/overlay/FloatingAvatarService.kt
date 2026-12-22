@@ -27,6 +27,7 @@ import android.graphics.PointF
 import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -106,8 +107,8 @@ class FloatingAvatarService : Service() {
 
         const val CHANNEL_ID = "pawping_floating_avatars"
         const val CHANNEL_NAME = "PawPing Floating Avatars"
-        const val BUZZ_NORMAL_CHANNEL_ID = "buzz-normal"
-        const val BUZZ_SOS_CHANNEL_ID = "buzz-sos"
+        const val BUZZ_NORMAL_CHANNEL_ID = "buzz-normal-v2"
+        const val BUZZ_SOS_CHANNEL_ID = "buzz-sos-v2"
         private const val NOTIFICATION_ID = 0x9A71
         private const val BUZZ_NOTIF_BASE_ID = 0x9B00
 
@@ -122,7 +123,9 @@ class FloatingAvatarService : Service() {
         private const val POLL_INTERVAL_IDLE_MS = 12000L
         private const val SCREEN_OFF_ALARM_POLL_MS = 45000L
         private const val PARTNER_SYNC_INTERVAL_MS = 10000L
-        private const val STALE_LOCATION_MS = 5 * 60 * 1000L
+        private const val OWN_HEARTBEAT_INTERVAL_MS = 45000L
+        private const val STALE_LOCATION_MS = 15 * 60 * 1000L
+        private const val RECENT_STATUS_AWAKE_MS = 5 * 60 * 1000L
         private const val MAX_CURSOR_AGE_MS = 12L * 60L * 60L * 1000L
 
         private const val PREFS = "pawping_floating_avatar"
@@ -132,6 +135,7 @@ class FloatingAvatarService : Service() {
         private const val KEY_POLL_CURSOR_RAW = "buzz_poll_cursor_raw"
         private const val KEY_POLL_CURSOR_MS = "buzz_poll_cursor_ms"
         private const val KEY_SEEN_BUZZ_IDS = "seen_buzz_ids_json"
+        private const val KEY_VIBRATE_IN_SILENT = "vibrate_in_silent"
         private val TYPES = listOf(BubbleState.TYPE_PARTNER, BubbleState.TYPE_CIRCLE)
         private val tokenRefreshLock = Any()
         private val headlessPollInFlight = AtomicBoolean(false)
@@ -213,8 +217,22 @@ class FloatingAvatarService : Service() {
         fun patternForName(pattern: String?): LongArray = when (pattern) {
             "sos" -> longArrayOf(0, 200, 100, 200, 100, 200, 300, 600, 100, 600, 100, 600, 300, 200, 100, 200, 100, 200)
             "heartbeat" -> longArrayOf(0, 140, 90, 160, 420, 140, 90, 160)
-            "double" -> longArrayOf(0, 160, 90, 200)
-            else -> longArrayOf(0, 180, 70, 220)
+            "double" -> longArrayOf(0, 180, 90, 220)
+            else -> longArrayOf(0, 220, 80, 260)
+        }
+
+        fun isVibrateInSilentEnabled(context: Context): Boolean {
+            return context.applicationContext
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_VIBRATE_IN_SILENT, true)
+        }
+
+        fun setVibrateInSilentEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_VIBRATE_IN_SILENT, enabled)
+                .apply()
         }
 
         /** The running service (set on the first onStartCommand, cleared when stopping). Main-thread owned. */
@@ -239,6 +257,7 @@ class FloatingAvatarService : Service() {
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             if (vibrator == null || !vibrator.hasVibrator()) return
+            val bypassSilent = urgent || isVibrateInSilentEnabled(context)
             try {
                 if (Build.VERSION.SDK_INT >= 26) {
                     val effect = if (vibrator.hasAmplitudeControl()) {
@@ -250,10 +269,11 @@ class FloatingAvatarService : Service() {
                         VibrationEffect.createWaveform(timings, -1)
                     }
                     if (Build.VERSION.SDK_INT >= 33) {
-                        val usage = if (urgent) {
+                        // USAGE_ALARM prevents Android 13-15 IGNORED_BACKGROUND & silent-mode drops on PawPing buzzes
+                        val usage = if (bypassSilent) {
                             VibrationAttributes.USAGE_ALARM
                         } else {
-                            VibrationAttributes.USAGE_NOTIFICATION
+                            VibrationAttributes.USAGE_COMMUNICATION_REQUEST
                         }
                         vibrator.vibrate(effect, VibrationAttributes.createForUsage(usage))
                     } else {
@@ -261,7 +281,7 @@ class FloatingAvatarService : Service() {
                         vibrator.vibrate(
                             effect,
                             AudioAttributes.Builder()
-                                .setUsage(if (urgent) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                                .setUsage(if (bypassSilent) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                 .build(),
                         )
@@ -359,7 +379,7 @@ class FloatingAvatarService : Service() {
             edit.apply()
         }
 
-        /** Ensures `buzz-normal` (HIGH) and `buzz-sos` (MAX) notification channels exist natively. */
+        /** Ensures `buzz-normal-v2` (HIGH) and `buzz-sos-v2` (HIGH/DND) channels exist natively with channel vibration OFF so our custom motor waveform is never cancelled by NotificationManager. */
         fun ensureBuzzNotificationChannels(context: Context) {
             if (Build.VERSION.SDK_INT < 26) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -370,8 +390,8 @@ class FloatingAvatarService : Service() {
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Incoming partner and friend circle buzzes"
-                    enableVibration(true)
-                    vibrationPattern = patternForName("double")
+                    enableVibration(false)
+                    vibrationPattern = null
                     lightColor = 0xFFFF9EBB.toInt()
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     setShowBadge(false)
@@ -385,8 +405,8 @@ class FloatingAvatarService : Service() {
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Urgent SOS alerts from your partner or circle"
-                    enableVibration(true)
-                    vibrationPattern = patternForName("sos")
+                    enableVibration(false)
+                    vibrationPattern = null
                     lightColor = 0xFFFF4D4D.toInt()
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     setBypassDnd(true)
@@ -396,14 +416,19 @@ class FloatingAvatarService : Service() {
             }
         }
 
-        /** Builds a deep-link Intent to open PawPing straight to the Partner or specific Circle tab. */
+        /** Builds a deep-link Intent to open PawPing straight to the Partner or specific Circle (and member) tab. */
         fun buildDashboardIntent(context: Context, key: String, type: String): Intent {
             val uri = if (type == BubbleState.TYPE_CIRCLE) {
-                val gid = if (key.startsWith("circle:")) key.removePrefix("circle:") else ""
-                if (gid.isNotEmpty()) {
-                    "partnermap://dashboard?tab=friends&groupId=${Uri.encode(gid)}"
-                } else {
-                    "partnermap://dashboard?tab=friends"
+                val rest = if (key.startsWith("circle:")) key.removePrefix("circle:") else ""
+                val parts = rest.split(":")
+                val gid = parts.getOrNull(0).orEmpty()
+                val uid = parts.getOrNull(1).orEmpty()
+                when {
+                    gid.isNotEmpty() && uid.isNotEmpty() ->
+                        "partnermap://dashboard?tab=friends&groupId=${Uri.encode(gid)}&memberId=${Uri.encode(uid)}"
+                    gid.isNotEmpty() ->
+                        "partnermap://dashboard?tab=friends&groupId=${Uri.encode(gid)}"
+                    else -> "partnermap://dashboard?tab=friends"
                 }
             } else {
                 "partnermap://dashboard?tab=partner"
@@ -457,6 +482,7 @@ class FloatingAvatarService : Service() {
                     .setCategory(if (isSos) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_LIGHTS)
+                    .setVibrate(null)
                     .setAutoCancel(true)
                     .setContentIntent(contentPi)
                     .build()
@@ -622,7 +648,19 @@ class FloatingAvatarService : Service() {
 
                 val groupIds = LinkedHashSet<String>()
                 val circleNames = HashMap<String, String>()
+                val memberNames = HashMap<String, String>()
                 if (partnerGroupId.isNotEmpty()) groupIds.add(partnerGroupId)
+                val trackedArr = ctx.optJSONArray("trackedTargets")
+                if (trackedArr != null) {
+                    for (i in 0 until trackedArr.length()) {
+                        val item = trackedArr.optJSONObject(i) ?: continue
+                        val tgid = if (item.isNull("groupId")) "" else item.optString("groupId", "").trim()
+                        val tuid = if (item.isNull("userId")) "" else item.optString("userId", "").trim()
+                        val tname = if (item.isNull("name")) "" else item.optString("name", "").trim()
+                        if (tgid.isNotEmpty()) groupIds.add(tgid)
+                        if (tuid.isNotEmpty() && tname.isNotEmpty()) memberNames[tuid] = tname
+                    }
+                }
                 val circlesArr = ctx.optJSONArray("circles")
                 if (circlesArr != null) {
                     for (i in 0 until circlesArr.length()) {
@@ -715,7 +753,7 @@ class FloatingAvatarService : Service() {
                         val msg = if (row.isNull("message")) null else row.optString("message", "").trim().takeIf { it.isNotEmpty() }
                         val isPartner = gid == partnerGroupId
                         val circleLabel = circleNames[gid] ?: "Friend Circle"
-                        val senderLabel = if (isPartner) partnerName else circleLabel
+                        val senderLabel = if (isPartner) partnerName else (memberNames[fromId] ?: circleLabel)
                         val speech = msg ?: when (pattern) {
                             "sos" -> "\uD83D\uDEA8 $senderLabel needs you!"
                             "heartbeat" -> "\uD83D\uDC97 $senderLabel is thinking of you"
@@ -723,24 +761,30 @@ class FloatingAvatarService : Service() {
                             else -> "$senderLabel buzzed you \uD83D\uDC3E"
                         }
 
-                        // 1. Crisp waveform vibration
-                        vibratePattern(appCtx, patternForName(pattern), urgent = pattern == "sos")
-
-                        // 2. Real heads-up Android notification in shade & lockscreen
-                        val notifTitle = if (isPartner) partnerName else "$circleLabel · Friend Circle"
+                        // 1. Post heads-up Android notification FIRST (silent-vib v2 channel so it never cancels our waveform!)
+                        val notifTitle = if (isPartner) partnerName else "$senderLabel · $circleLabel"
                         postBuzzNotification(
                             context = appCtx,
                             buzzId = buzzId,
                             groupType = if (isPartner) BubbleState.TYPE_PARTNER else BubbleState.TYPE_CIRCLE,
-                            groupId = gid,
+                            groupId = if (isPartner) gid else "$gid:$fromId",
                             title = notifTitle,
                             body = speech,
                             isSos = pattern == "sos",
                         )
 
-                        // 3. Pop attached speech bubble + bounce on floating mascot if attached
-                        val holderKey = if (isPartner) BubbleState.TYPE_PARTNER else "circle:$gid"
-                        instance?.postBuzzSpeechToHolder(holderKey, speech)
+                        // 2. Play crisp full-amplitude custom waveform 80ms AFTER notification so Android never cuts it off!
+                        try {
+                            Thread.sleep(80L)
+                        } catch (_: InterruptedException) {
+                            // continue
+                        }
+                        vibratePattern(appCtx, patternForName(pattern), urgent = pattern == "sos")
+
+                        // 3. Pop attached speech bubble + bounce on the exact sender's floating mascot
+                        val holderKey = if (isPartner) BubbleState.TYPE_PARTNER else "circle:$gid:$fromId"
+                        val fallbackKey = if (isPartner) null else "circle:$gid"
+                        instance?.postBuzzSpeechToHolder(holderKey, speech, fallbackKey)
                     }
                     if (cursorChanged) {
                         appPrefs.edit()
@@ -798,15 +842,22 @@ class FloatingAvatarService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val act = intent?.action ?: return
-            if (act == Intent.ACTION_SCREEN_ON || act == Intent.ACTION_USER_PRESENT) {
-                OverlayRestartReceiver.cancelWakePollAlarm(applicationContext)
-                handler.post {
-                    if (!destroyed && holders.isNotEmpty()) {
-                        handler.removeCallbacks(pollRunnable)
-                        pollerScheduled = false
-                        runNativePollTick()
-                        scheduleNextPoll()
+            when (act) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    OverlayRestartReceiver.cancelWakePollAlarm(applicationContext)
+                    enqueueOwnPresenceHeartbeat(forceImmediate = true)
+                    handler.post {
+                        if (!destroyed && holders.isNotEmpty()) {
+                            handler.removeCallbacks(pollRunnable)
+                            pollerScheduled = false
+                            runNativePollTick()
+                            scheduleNextPoll()
+                        }
                     }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    // Immediately publish "sleeping" so Partner & Circle friends see the pet lay down without lag!
+                    enqueueOwnPresenceHeartbeat(forceImmediate = true)
                 }
             }
         }
@@ -817,10 +868,12 @@ class FloatingAvatarService : Service() {
         Thread(r, "PawPingOverlayNet").apply { isDaemon = true }
     }
 
-    // Background native buzz & partner live-activity poller (ensures vibration + notification + thought/action updates work without FCM)
+    // Background native buzz & live-activity poller (ensures vibration + notification + thought/action updates work without FCM)
     private val pollInFlight = AtomicBoolean(false)
     private var pollerScheduled = false
     @Volatile private var lastPartnerSyncElapsedMs: Long = 0L
+    @Volatile private var lastOwnHeartbeatElapsedMs: Long = 0L
+    @Volatile private var lastPublishedOwnActivity: String = ""
     private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             pollerScheduled = false
@@ -855,6 +908,7 @@ class FloatingAvatarService : Service() {
         try {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
             ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
@@ -1236,12 +1290,13 @@ class FloatingAvatarService : Service() {
         val screen = screenSize()
         val ins = systemInsets()
         val circleCountBefore = holders.values.count { it.type == BubbleState.TYPE_CIRCLE }
-        val defaultRight = !(type == BubbleState.TYPE_CIRCLE && circleCountBefore % 2 == 1)
+        val defaultRight = !(type == BubbleState.TYPE_CIRCLE && circleCountBefore % 2 == 0)
+        val usableTop = (screen.y * 0.16f).roundToInt()
+        val rowIndex = if (type == BubbleState.TYPE_CIRCLE) (circleCountBefore / 2) else 0
         val defaultY = if (type == BubbleState.TYPE_CIRCLE) {
-            val slot = circleCountBefore + 1
-            (screen.y * 0.22f).roundToInt() + dp(108) * slot
+            usableTop + dp(112) * ((rowIndex % 4) + (if (defaultRight) 1 else 0))
         } else {
-            (screen.y * 0.22f).roundToInt()
+            usableTop
         }
         val defaultX = if (defaultRight) screen.x - view.boxWidth - ins.right else ins.left
 
@@ -1540,38 +1595,49 @@ class FloatingAvatarService : Service() {
 
         var groupId = ""
         val toUserIds = ArrayList<String>()
+        var targetDisplayName = ""
         if (h.type == BubbleState.TYPE_CIRCLE) {
-            val targetGroupId = if (h.key.startsWith("circle:")) h.key.removePrefix("circle:") else ""
-            val circlesArr = ctx.optJSONArray("circles")
-            var matched = false
-            if (circlesArr != null && targetGroupId.isNotEmpty()) {
-                for (i in 0 until circlesArr.length()) {
-                    val item = circlesArr.optJSONObject(i) ?: continue
-                    val cid = if (item.isNull("groupId")) "" else item.optString("groupId", "").trim()
-                    if (cid == targetGroupId) {
-                        groupId = cid
-                        val arr = item.optJSONArray("userIds")
-                        if (arr != null) {
-                            for (j in 0 until arr.length()) {
-                                if (!arr.isNull(j)) {
-                                    val uid = arr.optString(j, "").trim()
-                                    if (uid.isNotEmpty()) toUserIds.add(uid)
+            val rest = if (h.key.startsWith("circle:")) h.key.removePrefix("circle:") else ""
+            val keyParts = rest.split(":")
+            val targetGroupId = keyParts.getOrNull(0).orEmpty()
+            val targetMemberId = keyParts.getOrNull(1).orEmpty()
+            if (targetGroupId.isNotEmpty() && targetMemberId.isNotEmpty()) {
+                // Per-member circle mascot: buzz this exact friend!
+                groupId = targetGroupId
+                toUserIds.add(targetMemberId)
+                targetDisplayName = h.view.state.label.trim()
+            } else {
+                val circlesArr = ctx.optJSONArray("circles")
+                var matched = false
+                if (circlesArr != null && targetGroupId.isNotEmpty()) {
+                    for (i in 0 until circlesArr.length()) {
+                        val item = circlesArr.optJSONObject(i) ?: continue
+                        val cid = if (item.isNull("groupId")) "" else item.optString("groupId", "").trim()
+                        if (cid == targetGroupId) {
+                            groupId = cid
+                            val arr = item.optJSONArray("userIds")
+                            if (arr != null) {
+                                for (j in 0 until arr.length()) {
+                                    if (!arr.isNull(j)) {
+                                        val uid = arr.optString(j, "").trim()
+                                        if (uid.isNotEmpty()) toUserIds.add(uid)
+                                    }
                                 }
                             }
+                            matched = true
+                            break
                         }
-                        matched = true
-                        break
                     }
                 }
-            }
-            if (!matched) {
-                groupId = optClean("circleGroupId")
-                val arr = ctx.optJSONArray("circleUserIds")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        if (!arr.isNull(i)) {
-                            val id = arr.optString(i, "").trim()
-                            if (id.isNotEmpty()) toUserIds.add(id)
+                if (!matched) {
+                    groupId = optClean("circleGroupId")
+                    val arr = ctx.optJSONArray("circleUserIds")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            if (!arr.isNull(i)) {
+                                val id = arr.optString(i, "").trim()
+                                if (id.isNotEmpty()) toUserIds.add(id)
+                            }
                         }
                     }
                 }
@@ -1579,6 +1645,7 @@ class FloatingAvatarService : Service() {
         } else {
             groupId = optClean("partnerGroupId")
             val partnerId = optClean("partnerUserId")
+            targetDisplayName = optClean("partnerName")
             if (partnerId.isNotEmpty()) toUserIds.add(partnerId)
         }
 
@@ -1633,9 +1700,14 @@ class FloatingAvatarService : Service() {
                     if (insertCode in 200..299) {
                         markBuzzSeen(buzzId)
                         if (!destroyed) {
+                            val confirmText = if (targetDisplayName.isNotEmpty()) {
+                                "Buzzed ${targetDisplayName.split(Regex("\\s+")).first()}! \uD83D\uDC3E"
+                            } else {
+                                "Buzzed! \uD83D\uDC3E"
+                            }
                             handler.post {
                                 if (!destroyed && holders[h.key] === h) {
-                                    showSpeechOn(h, "Buzzed! \uD83D\uDC3E", 2200L)
+                                    showSpeechOn(h, confirmText, 2200L)
                                 }
                             }
                         }
@@ -1664,11 +1736,11 @@ class FloatingAvatarService : Service() {
         }
     }
 
-    fun postBuzzSpeechToHolder(holderKey: String, speech: String) {
+    fun postBuzzSpeechToHolder(holderKey: String, speech: String, fallbackKey: String? = null) {
         if (destroyed) return
         handler.post {
             if (destroyed) return@post
-            val target = holders[holderKey]
+            val target = holders[holderKey] ?: fallbackKey?.let { holders[it] }
             if (target != null) {
                 showSpeechOn(target, speech, 5000L)
             }
@@ -1720,13 +1792,120 @@ class FloatingAvatarService : Service() {
         initialToken: String,
     ): Triple<Int, String, String> = getJsonWithRefreshStatic(applicationContext, urlString, supabaseUrl, anonKey, initialToken)
 
+    private fun readOwnBattery(): Pair<Int, Boolean> {
+        var level = 100
+        var charging = false
+        try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            if (bm != null && Build.VERSION.SDK_INT >= 21) {
+                val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                if (cap in 0..100) level = cap
+                if (Build.VERSION.SDK_INT >= 23) charging = bm.isCharging
+            }
+            val batIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (batIntent != null) {
+                val rawLevel = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val rawScale = batIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (rawLevel >= 0 && rawScale > 0) {
+                    level = ((rawLevel * 100f) / rawScale).roundToInt().coerceIn(0, 100)
+                }
+                val st = batIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            }
+        } catch (_: Exception) {
+            // fallback defaults
+        }
+        return Pair(level, charging)
+    }
+
+    private fun enqueueOwnPresenceHeartbeat(forceImmediate: Boolean) {
+        if (destroyed) return
+        try {
+            networkExecutor.execute {
+                if (destroyed) return@execute
+                publishOwnActivityHeartbeat(forceImmediate = forceImmediate)
+            }
+        } catch (_: Exception) {
+            // executor shutting down
+        }
+    }
+
+    /**
+     * Keeps this user's own `locations.movement_state`, `battery_level`, `is_charging`, and `updated_at`
+     * fresh in Supabase even when PawPing is closed/minimized — fixing the "stuck in sleeping" bug
+     * whenever the user unlocks or uses their phone without foreground GPS running!
+     */
+    private fun publishOwnActivityHeartbeat(forceImmediate: Boolean, initialToken: String? = null) {
+        if (destroyed) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val activity = DeviceActivityHelper.getDeviceActivity(applicationContext)
+        if (!forceImmediate &&
+            activity == lastPublishedOwnActivity &&
+            nowElapsed - lastOwnHeartbeatElapsedMs < OWN_HEARTBEAT_INTERVAL_MS
+        ) {
+            return
+        }
+        val latestRaw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim() ?: return
+        val ctx = try { JSONObject(latestRaw) } catch (_: Exception) { return }
+        fun optClean(k: String): String = if (ctx.isNull(k)) "" else ctx.optString(k, "").trim()
+
+        val supabaseUrl = optClean("supabaseUrl").trimEnd('/')
+        val anonKey = optClean("anonKey")
+        var accessToken = initialToken?.takeIf { it.isNotEmpty() } ?: optClean("accessToken")
+        val userId = optClean("userId")
+        if (supabaseUrl.isEmpty() || anonKey.isEmpty() || accessToken.isEmpty() || userId.isEmpty()) return
+
+        val shareIds = LinkedHashSet<String>()
+        val shareArr = ctx.optJSONArray("shareGroupIds")
+        if (shareArr != null) {
+            for (i in 0 until shareArr.length()) {
+                val sid = if (shareArr.isNull(i)) "" else shareArr.optString(i, "").trim()
+                if (sid.isNotEmpty()) shareIds.add(sid)
+            }
+        } else {
+            // Fallback for older context payloads before shareGroupIds was added
+            val pg = optClean("partnerGroupId")
+            if (pg.isNotEmpty()) shareIds.add(pg)
+        }
+        if (shareIds.isEmpty()) return
+
+        val (batLevel, isCharging) = readOwnBattery()
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val nowIso = sdf.format(Date(System.currentTimeMillis()))
+        val body = JSONObject().apply {
+            put("movement_state", activity)
+            put("battery_level", batLevel)
+            put("is_charging", isCharging)
+            put("updated_at", nowIso)
+        }.toString()
+
+        val uidEnc = URLEncoder.encode(userId, "UTF-8")
+        val groupFilter = URLEncoder.encode("(${shareIds.joinToString(",")})", "UTF-8")
+        val url = "$supabaseUrl/rest/v1/locations?user_id=eq.$uidEnc&group_id=in.$groupFilter"
+
+        var code = patchJson(url, anonKey, accessToken, body)
+        if (code == 401 && !jsForegroundActive) {
+            val refreshed = refreshSupabaseTokenLocked(supabaseUrl, anonKey)
+            if (refreshed != null) {
+                accessToken = refreshed
+                code = patchJson(url, anonKey, accessToken, body)
+            }
+        }
+        if (code in 200..299) {
+            lastOwnHeartbeatElapsedMs = nowElapsed
+            lastPublishedOwnActivity = activity
+        }
+    }
+
     private fun runNativePollTick() {
         if (destroyed || jsForegroundActive) return
         val raw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim()
         if (raw.isNullOrEmpty()) return
         if (!pollInFlight.compareAndSet(false, true)) return
 
-        val hasPartnerHolder = holders.containsKey(BubbleState.TYPE_PARTNER)
+        val activeHolderKeys = HashSet(holders.keys)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isInteractive = if (Build.VERSION.SDK_INT >= 20) pm?.isInteractive != false else true
 
@@ -1734,12 +1913,15 @@ class FloatingAvatarService : Service() {
             networkExecutor.execute {
                 try {
                     if (destroyed || jsForegroundActive) return@execute
-                    // 1. Poll incoming buzzes via shared persisted-cursor headless engine (vibrates + posts notification + pops speech)
+                    // 1. Poll incoming buzzes via shared persisted-cursor headless engine (notifies + vibrates + pops speech)
                     val freshToken = pollBuzzesHeadless(applicationContext)
 
-                    // 2. Periodically sync Partner live activity + status thought bubble when screen is on
+                    // 2. Keep our own live activity & battery fresh so our partner/friends never see us stuck in sleeping!
+                    publishOwnActivityHeartbeat(forceImmediate = false, initialToken = freshToken)
+
+                    // 3. Periodically batch-sync ALL active mascots (Partner + every visible Circle Member) when screen is on
                     val nowElapsed = SystemClock.elapsedRealtime()
-                    if (!destroyed && !jsForegroundActive && isInteractive && hasPartnerHolder &&
+                    if (!destroyed && !jsForegroundActive && isInteractive && activeHolderKeys.isNotEmpty() &&
                         nowElapsed - lastPartnerSyncElapsedMs >= PARTNER_SYNC_INTERVAL_MS
                     ) {
                         val latestRaw = prefs.getString(KEY_BUZZ_CONTEXT, null)?.trim() ?: return@execute
@@ -1749,13 +1931,9 @@ class FloatingAvatarService : Service() {
                         val supabaseUrl = optClean("supabaseUrl").trimEnd('/')
                         val anonKey = optClean("anonKey")
                         val accessToken = freshToken ?: optClean("accessToken")
-                        val partnerGroupId = optClean("partnerGroupId")
-                        val partnerUserId = optClean("partnerUserId")
-                        if (supabaseUrl.isNotEmpty() && anonKey.isNotEmpty() && accessToken.isNotEmpty() &&
-                            partnerGroupId.isNotEmpty() && partnerUserId.isNotEmpty()
-                        ) {
+                        if (supabaseUrl.isNotEmpty() && anonKey.isNotEmpty() && accessToken.isNotEmpty()) {
                             lastPartnerSyncElapsedMs = nowElapsed
-                            syncPartnerLiveState(supabaseUrl, anonKey, accessToken, partnerGroupId, partnerUserId)
+                            syncAllTrackedLiveStates(supabaseUrl, anonKey, accessToken, ctx, activeHolderKeys)
                         }
                     }
                 } catch (e: Exception) {
@@ -1769,97 +1947,161 @@ class FloatingAvatarService : Service() {
         }
     }
 
-    private fun syncPartnerLiveState(
+    private class TrackedTarget(
+        val holderKey: String,
+        val groupId: String,
+        val userId: String,
+    )
+
+    private fun syncAllTrackedLiveStates(
         supabaseUrl: String,
         anonKey: String,
         accessToken: String,
-        partnerGroupId: String,
-        partnerUserId: String,
+        ctx: JSONObject,
+        activeHolderKeys: Set<String>,
     ) {
-        val pgEnc = URLEncoder.encode(partnerGroupId, "UTF-8")
-        val puEnc = URLEncoder.encode(partnerUserId, "UTF-8")
-        val locUrl = "$supabaseUrl/rest/v1/locations?select=movement_state,battery_level,is_charging,updated_at&group_id=eq.$pgEnc&user_id=eq.$puEnc&limit=1"
-        val statusUrl = "$supabaseUrl/rest/v1/statuses?select=preset_key,emoji,message,expires_at&group_id=eq.$pgEnc&user_id=eq.$puEnc&limit=1"
+        val targets = ArrayList<TrackedTarget>()
+        val trackedArr = ctx.optJSONArray("trackedTargets")
+        if (trackedArr != null) {
+            for (i in 0 until trackedArr.length()) {
+                val item = trackedArr.optJSONObject(i) ?: continue
+                val hKey = if (item.isNull("holderKey")) "" else item.optString("holderKey", "").trim()
+                val gid = if (item.isNull("groupId")) "" else item.optString("groupId", "").trim()
+                val uid = if (item.isNull("userId")) "" else item.optString("userId", "").trim()
+                if (hKey.isNotEmpty() && gid.isNotEmpty() && uid.isNotEmpty() && activeHolderKeys.contains(hKey)) {
+                    targets.add(TrackedTarget(hKey, gid, uid))
+                }
+            }
+        }
+        // Backward-compatible fallback for Partner if trackedTargets was not provided
+        if (targets.isEmpty() && activeHolderKeys.contains(BubbleState.TYPE_PARTNER)) {
+            val pg = if (ctx.isNull("partnerGroupId")) "" else ctx.optString("partnerGroupId", "").trim()
+            val pu = if (ctx.isNull("partnerUserId")) "" else ctx.optString("partnerUserId", "").trim()
+            if (pg.isNotEmpty() && pu.isNotEmpty()) {
+                targets.add(TrackedTarget(BubbleState.TYPE_PARTNER, pg, pu))
+            }
+        }
+        if (targets.isEmpty()) return
+
+        val groupIds = targets.map { it.groupId }.toSet()
+        val userIds = targets.map { it.userId }.toSet()
+        val groupFilter = URLEncoder.encode("(${groupIds.joinToString(",")})", "UTF-8")
+        val userFilter = URLEncoder.encode("(${userIds.joinToString(",")})", "UTF-8")
+
+        val locUrl = "$supabaseUrl/rest/v1/locations?select=group_id,user_id,movement_state,battery_level,is_charging,updated_at&group_id=in.$groupFilter&user_id=in.$userFilter"
+        val statusUrl = "$supabaseUrl/rest/v1/statuses?select=group_id,user_id,preset_key,emoji,message,expires_at,updated_at&group_id=in.$groupFilter&user_id=in.$userFilter"
 
         val locResp = getJsonWithRefresh(locUrl, supabaseUrl, anonKey, accessToken)
         val statusResp = getJsonWithRefresh(statusUrl, supabaseUrl, anonKey, locResp.third)
         if (locResp.first !in 200..299 && statusResp.first !in 200..299) return
 
-        var newBattery: Int? = null
-        var newCharging: Boolean? = null
-        var rawMovement: String? = null
-        var isStale = false
-
+        val locMap = HashMap<String, JSONObject>()
         if (locResp.first in 200..299 && locResp.second.isNotEmpty()) {
             val arr = JSONArray(locResp.second)
-            val row = arr.optJSONObject(0)
-            if (row != null) {
-                if (!row.isNull("battery_level")) newBattery = row.optInt("battery_level").coerceIn(0, 100)
-                if (!row.isNull("is_charging")) newCharging = row.optBoolean("is_charging", false)
-                rawMovement = row.optString("movement_state", "stationary").trim()
-                val updatedMs = parseIsoMillis(row.optString("updated_at", ""))
-                if (updatedMs != null && System.currentTimeMillis() - updatedMs > STALE_LOCATION_MS) {
-                    isStale = true
-                }
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val gid = row.optString("group_id", "").trim()
+                val uid = row.optString("user_id", "").trim()
+                if (gid.isNotEmpty() && uid.isNotEmpty()) locMap["$gid:$uid"] = row
             }
         }
 
-        var thoughtText: String? = null
-        var moodEmoji: String? = null
-        var presetKey: String? = null
-        var statusMsg: String? = null
-        var statusFetched = false
-
-        if (statusResp.first in 200..299 && statusResp.second.isNotEmpty()) {
-            statusFetched = true
+        val statusFetched = statusResp.first in 200..299
+        val statusMap = HashMap<String, JSONObject>()
+        if (statusFetched && statusResp.second.isNotEmpty()) {
             val arr = JSONArray(statusResp.second)
-            val row = arr.optJSONObject(0)
-            if (row != null) {
-                val expMs = parseIsoMillis(row.optString("expires_at", ""))
-                val active = expMs == null || expMs > System.currentTimeMillis()
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val gid = row.optString("group_id", "").trim()
+                val uid = row.optString("user_id", "").trim()
+                if (gid.isNotEmpty() && uid.isNotEmpty()) statusMap["$gid:$uid"] = row
+            }
+        }
+
+        val nowMs = System.currentTimeMillis()
+        for (target in targets) {
+            if (destroyed) return
+            val mapKey = "${target.groupId}:${target.userId}"
+            val locRow = locMap[mapKey]
+            val statusRow = statusMap[mapKey]
+
+            var newBattery: Int? = null
+            var newCharging: Boolean? = null
+            var rawMovement: String? = null
+            var isStale = false
+
+            if (locRow != null) {
+                if (!locRow.isNull("battery_level")) newBattery = locRow.optInt("battery_level").coerceIn(0, 100)
+                if (!locRow.isNull("is_charging")) newCharging = locRow.optBoolean("is_charging", false)
+                rawMovement = locRow.optString("movement_state", "stationary").trim()
+                val updatedMs = parseIsoMillis(locRow.optString("updated_at", ""))
+                if (updatedMs != null && nowMs - updatedMs > STALE_LOCATION_MS) {
+                    isStale = true
+                }
+            }
+
+            var thoughtText: String? = null
+            var moodEmoji: String? = null
+            var presetKey: String? = null
+            var statusMsg: String? = null
+            var recentlyUpdatedStatus = false
+
+            if (statusRow != null) {
+                val expMs = parseIsoMillis(statusRow.optString("expires_at", ""))
+                val active = expMs == null || expMs > nowMs
+                val stUpdatedMs = parseIsoMillis(statusRow.optString("updated_at", ""))
+                if (stUpdatedMs != null && nowMs - stUpdatedMs <= RECENT_STATUS_AWAKE_MS) {
+                    recentlyUpdatedStatus = true
+                }
                 if (active) {
-                    presetKey = if (row.isNull("preset_key")) null else row.optString("preset_key", "").trim().takeIf { it.isNotEmpty() }
-                    moodEmoji = if (row.isNull("emoji")) null else row.optString("emoji", "").trim().takeIf { it.isNotEmpty() }
-                    statusMsg = if (row.isNull("message")) null else row.optString("message", "").trim().takeIf { it.isNotEmpty() }
+                    presetKey = if (statusRow.isNull("preset_key")) null else statusRow.optString("preset_key", "").trim().takeIf { it.isNotEmpty() }
+                    moodEmoji = if (statusRow.isNull("emoji")) null else statusRow.optString("emoji", "").trim().takeIf { it.isNotEmpty() }
+                    statusMsg = if (statusRow.isNull("message")) null else statusRow.optString("message", "").trim().takeIf { it.isNotEmpty() }
                     val joined = listOfNotNull(moodEmoji, statusMsg).joinToString(" ").trim()
                     if (joined.isNotEmpty()) thoughtText = joined.take(80)
                 }
             }
-        }
 
-        val statusEmotion = inferStatusEmotion(presetKey, moodEmoji, statusMsg)
-        val lowBatSad = newBattery != null && newBattery <= 15 && newCharging != true && rawMovement == "stationary"
+            // If they just posted a status within 5 min, don't force sleeping due to stale GPS!
+            if (isStale && recentlyUpdatedStatus) {
+                isStale = false
+                if (rawMovement == "sleeping") rawMovement = "using_phone"
+            }
 
-        val resolvedReaction: String? = when {
-            isStale || rawMovement == "sleeping" -> "sleepy"
-            rawMovement == "driving" -> "driving"
-            rawMovement == "running" -> "running"
-            rawMovement == "walking" -> "walking"
-            rawMovement == "gaming" || statusEmotion == "gaming" -> "gaming"
-            statusEmotion != null -> statusEmotion
-            lowBatSad -> "sad"
-            rawMovement == "using_phone" -> "using_phone"
-            rawMovement != null -> "idle"
-            else -> null
-        }
+            val statusEmotion = inferStatusEmotion(presetKey, moodEmoji, statusMsg)
+            val lowBatSad = newBattery != null && newBattery <= 15 && newCharging != true && rawMovement == "stationary"
 
-        if (destroyed) return
-        handler.post {
-            if (destroyed) return@post
-            val partnerHolder = holders[BubbleState.TYPE_PARTNER] ?: return@post
-            val cur = partnerHolder.view.state
-            val keepTransient = (cur.reaction == "sos" || cur.reaction == "buzzed") && partnerHolder.view.isSpeechVisible
-            val updated = cur.copy(
-                batteryLevel = newBattery ?: cur.batteryLevel,
-                isCharging = newCharging ?: cur.isCharging,
-                moodEmoji = if (statusFetched) moodEmoji else cur.moodEmoji,
-                thoughtText = if (statusFetched) thoughtText else cur.thoughtText,
-                reaction = if (keepTransient) cur.reaction else (resolvedReaction ?: cur.reaction),
-            )
-            if (updated != cur) {
-                persistState(this, updated)
-                partnerHolder.view.speechBelow = partnerHolder.anchorY - partnerHolder.view.estimatedSpeechHeight() < systemInsets().top
-                partnerHolder.view.applyState(updated)
+            val resolvedReaction: String? = when {
+                isStale || rawMovement == "sleeping" -> "sleepy"
+                rawMovement == "driving" -> "driving"
+                rawMovement == "running" -> "running"
+                rawMovement == "walking" -> "walking"
+                rawMovement == "gaming" || statusEmotion == "gaming" -> "gaming"
+                statusEmotion != null -> statusEmotion
+                lowBatSad -> "sad"
+                rawMovement == "using_phone" -> "using_phone"
+                rawMovement != null -> "idle"
+                else -> null
+            }
+
+            val holderKey = target.holderKey
+            handler.post {
+                if (destroyed) return@post
+                val holder = holders[holderKey] ?: return@post
+                val cur = holder.view.state
+                val keepTransient = (cur.reaction == "sos" || cur.reaction == "buzzed") && holder.view.isSpeechVisible
+                val updated = cur.copy(
+                    batteryLevel = newBattery ?: cur.batteryLevel,
+                    isCharging = newCharging ?: cur.isCharging,
+                    moodEmoji = if (statusFetched) moodEmoji else cur.moodEmoji,
+                    thoughtText = if (statusFetched) thoughtText else cur.thoughtText,
+                    reaction = if (keepTransient) cur.reaction else (resolvedReaction ?: cur.reaction),
+                )
+                if (updated != cur) {
+                    persistState(this, updated)
+                    holder.view.speechBelow = holder.anchorY - holder.view.estimatedSpeechHeight() < systemInsets().top
+                    holder.view.applyState(updated)
+                }
             }
         }
     }
@@ -1901,6 +2143,35 @@ class FloatingAvatarService : Service() {
 
     private fun getJson(urlString: String, anonKey: String, accessToken: String): Pair<Int, String> =
         getJsonStatic(urlString, anonKey, accessToken)
+
+    private fun patchJson(
+        urlString: String,
+        anonKey: String,
+        accessToken: String,
+        body: String,
+    ): Int {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "PATCH"
+            connectTimeout = 8000
+            readTimeout = 8000
+            doOutput = true
+            setRequestProperty("apikey", anonKey)
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Prefer", "return=minimal")
+        }
+        return try {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            stream?.use { it.readBytes() }
+            code
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     private fun postJson(
         urlString: String,

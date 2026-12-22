@@ -321,6 +321,38 @@ class FloatingAvatarModule(
     }
 
     @ReactMethod
+    fun getVibrateInSilentMode(promise: Promise) {
+        try {
+            promise.resolve(FloatingAvatarService.isVibrateInSilentEnabled(reactApplicationContext))
+        } catch (e: Exception) {
+            promise.resolve(true)
+        }
+    }
+
+    @ReactMethod
+    fun setVibrateInSilentMode(enabled: Boolean, promise: Promise) {
+        try {
+            FloatingAvatarService.setVibrateInSilentEnabled(reactApplicationContext, enabled)
+            promise.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed setting vibrateInSilentMode", e)
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun testBuzzVibration(promise: Promise) {
+        try {
+            val pattern = FloatingAvatarService.patternForName("heartbeat")
+            FloatingAvatarService.vibratePattern(reactApplicationContext, pattern, urgent = false)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.w(TAG, "Test buzz vibration failed", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
     fun stopAllBubbles(promise: Promise) {
         val context = reactApplicationContext
         val stopIntent = Intent(context, FloatingAvatarService::class.java).apply {
@@ -498,7 +530,12 @@ class FloatingAvatarModule(
                 putString("bubbleType", bubbleType)
                 putString("bubbleId", bubbleId)
                 if (bubbleId.startsWith("circle:")) {
-                    putString("groupId", bubbleId.removePrefix("circle:"))
+                    val rest = bubbleId.removePrefix("circle:")
+                    val parts = rest.split(":")
+                    val gid = parts.getOrNull(0).orEmpty()
+                    val uid = parts.getOrNull(1).orEmpty()
+                    if (gid.isNotEmpty()) putString("groupId", gid)
+                    if (uid.isNotEmpty()) putString("memberId", uid)
                 }
             }
             context

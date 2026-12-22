@@ -221,6 +221,7 @@ interface MainTabsContextValue {
   batteryOptimizationIgnored: boolean;
   pushTokenRegistered: boolean;
   usageStatsGranted: boolean;
+  vibrateInSilentMode: boolean;
   isCircleCreator: boolean;
   onRemoveCircleMember: (userId: string) => Promise<void>;
   onSendBuzz: (
@@ -247,6 +248,13 @@ interface MainTabsContextValue {
   onDeletePlace: (placeId: string) => Promise<void>;
   onProfilePatch: (patch: Partial<UserProfile>) => Promise<void>;
   onToggleCircleFloating: (groupId: string, enabled: boolean) => void;
+  onToggleCircleMemberFloating: (
+    groupId: string,
+    userId: string,
+    enabled: boolean,
+  ) => void;
+  onToggleVibrateInSilentMode: (enabled: boolean) => void;
+  onTestBuzzVibration: () => void;
   onChangeCircleAvatar: (
     groupId: string,
     avatar: AvatarConfig,
@@ -413,6 +421,7 @@ const SettingsTabRoute: React.FC = () => {
       batteryOptimizationIgnored={ctx.batteryOptimizationIgnored}
       pushTokenRegistered={ctx.pushTokenRegistered}
       usageStatsGranted={ctx.usageStatsGranted}
+      vibrateInSilentMode={ctx.vibrateInSilentMode}
       onToggleFloatingPartner={(enabled) =>
         void ctx.onProfilePatch({ floatingPartnerEnabled: enabled })
       }
@@ -420,6 +429,9 @@ const SettingsTabRoute: React.FC = () => {
         void ctx.onProfilePatch({ floatingFriendsEnabled: enabled })
       }
       onToggleCircleFloating={ctx.onToggleCircleFloating}
+      onToggleCircleMemberFloating={ctx.onToggleCircleMemberFloating}
+      onToggleVibrateInSilentMode={ctx.onToggleVibrateInSilentMode}
+      onTestBuzzVibration={ctx.onTestBuzzVibration}
       onToggleShareWithPartner={(enabled) =>
         void ctx.onProfilePatch({ shareWithPartner: enabled })
       }
@@ -630,6 +642,7 @@ export default function App() {
   });
   const [batteryOptIgnored, setBatteryOptIgnored] = useState(false);
   const [usageStatsGranted, setUsageStatsGranted] = useState(false);
+  const [vibrateInSilentMode, setVibrateInSilentMode] = useState(true);
   const [pushTokenRegistered, setPushTokenRegistered] = useState(false);
   const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -709,6 +722,7 @@ export default function App() {
   const placesRef = useRef<SavedPlace[]>([]);
   const circleCreatedByRef = useRef<Record<string, string>>({});
   const prevCircleIdsRef = useRef<string[]>([]);
+  const prevMemberBubbleIdsRef = useRef<string[]>([]);
   const legacyCircleClearedRef = useRef(false);
   const lastActiveIsoRef = useRef<string>(new Date().toISOString());
   const lastBackgroundedAtRef = useRef<number>(0);
@@ -799,12 +813,13 @@ export default function App() {
 
   const refreshPermissions = useCallback(async () => {
     try {
-      const [loc, notif, overlay, batteryIgnored, usageGranted] = await Promise.all([
+      const [loc, notif, overlay, batteryIgnored, usageGranted, vibSilent] = await Promise.all([
         Location.getForegroundPermissionsAsync(),
         Notifications.getPermissionsAsync(),
         FloatingAvatarBridge.hasOverlayPermission(),
         FloatingAvatarBridge.isIgnoringBatteryOptimizations(),
         FloatingAvatarBridge.hasUsageStatsPermission(),
+        FloatingAvatarBridge.getVibrateInSilentMode(),
       ]);
       setPermissions({
         locationGranted: loc.status === 'granted',
@@ -813,6 +828,7 @@ export default function App() {
       });
       setBatteryOptIgnored(batteryIgnored);
       setUsageStatsGranted(usageGranted);
+      setVibrateInSilentMode(vibSilent);
     } catch {
       // Non-fatal in non-native environments
     }
@@ -834,7 +850,9 @@ export default function App() {
         buzz.groupId === partnerGroup?.id ? 'partner' : 'circle';
       FloatingAvatarBridge.markBuzzSeen(buzz.id);
       const targetBubbleId =
-        groupType === 'circle' ? `circle:${buzz.groupId}` : 'partner';
+        groupType === 'circle'
+          ? `circle:${buzz.groupId}:${buzz.fromUserId}`
+          : 'partner';
       const sender =
         membersRef.current.find(
           (m) => m.userId === buzz.fromUserId && m.groupId === buzz.groupId,
@@ -924,7 +942,10 @@ export default function App() {
                     }
                     const unseen = await claimBuzzOnce(b.id);
                     if (unseen) {
-                      handleReceivedBuzzEvent(b, { vibrateOnAndroid: false });
+                      const ageMs = Date.now() - Date.parse(b.createdAt);
+                      handleReceivedBuzzEvent(b, {
+                        vibrateOnAndroid: Number.isFinite(ageMs) && ageMs < 45_000,
+                      });
                     }
                   }
                 })
@@ -1097,11 +1118,12 @@ export default function App() {
 
   // Listen for native bubble dismiss (dragged to X)
   useEffect(() => {
-    return addBubbleDismissListener((bubbleType, groupId) => {
+    return addBubbleDismissListener((bubbleType, groupId, memberId) => {
       if (!profile) return;
       if (bubbleType === 'circle' && groupId) {
+        const hideKey = memberId ? `${groupId}:${memberId}` : groupId;
         setHiddenCircleBubbles((prev) => {
-          const next = { ...prev, [groupId]: true };
+          const next = { ...prev, [hideKey]: true };
           void writeJSON(HIDDEN_CIRCLES_STORAGE_KEY, next);
           return next;
         });
@@ -1397,7 +1419,7 @@ export default function App() {
             const groupType: GroupType =
               gid === partnerGroupId ? 'partner' : 'circle';
             const targetBubbleId =
-              groupType === 'circle' ? `circle:${gid}` : 'partner';
+              groupType === 'circle' ? `circle:${gid}:${ev.userId}` : 'partner';
             const bubble = createPlaceSpeechBubble(
               actorName,
               placeName,
@@ -1481,7 +1503,9 @@ export default function App() {
           }
           const targetBubbleId =
             payload.groupType === 'circle' && payload.groupId
-              ? `circle:${payload.groupId}`
+              ? payload.fromUserId
+                ? `circle:${payload.groupId}:${payload.fromUserId}`
+                : `circle:${payload.groupId}`
               : 'partner';
           void FloatingAvatarBridge.showSpeechBubble(
             payload.groupType,
@@ -1547,7 +1571,12 @@ export default function App() {
               }
             : member.profile?.friendAvatar;
 
-      const stale = loc ? isLocationStale(loc.updatedAt, nowTick) : false;
+      const rawStale = loc ? isLocationStale(loc.updatedAt, nowTick) : false;
+      const statusRecent =
+        status != null &&
+        Number.isFinite(Date.parse(status.updatedAt)) &&
+        nowTick - Date.parse(status.updatedAt) <= 5 * 60 * 1000;
+      const stale = rawStale && !statusRecent;
 
       return {
         userId: member.userId,
@@ -1697,6 +1726,30 @@ export default function App() {
     [circleSummaries],
   );
 
+  // Guarantee a distinct floating mascot animal for EVERY circle member across all circles
+  const memberWidgetAvatars = useMemo<Record<string, AvatarConfig>>(() => {
+    const out: Record<string, AvatarConfig> = {};
+    if (!profile) return out;
+    const used = new Set<AnimalId>([profile.partnerAvatar.animal]);
+    circleGroups.forEach((cg) => {
+      const others = [...(friendsByCircle[cg.id] ?? [])].sort((a, b) =>
+        a.userId.localeCompare(b.userId),
+      );
+      others.forEach((friend) => {
+        const key = `${cg.id}:${friend.userId}`;
+        const preferred = ANIMALS[friend.animal] ? friend.animal : undefined;
+        const picked = pickDistinctAnimal(used, preferred);
+        const color =
+          picked === friend.animal && friend.color
+            ? friend.color
+            : ANIMALS[picked].defaultColor;
+        out[key] = { animal: picked, color };
+        used.add(picked);
+      });
+    });
+    return out;
+  }, [profile, circleGroups, friendsByCircle]);
+
   const settingsCircles = useMemo<CircleSettingsItem[]>(
     () =>
       circleGroups.map((cg) => {
@@ -1704,20 +1757,37 @@ export default function App() {
           animal: 'shiba',
           color: ANIMALS.shiba.defaultColor,
         };
+        const circleEnabled = Boolean(
+          profile?.floatingFriendsEnabled && !hiddenCircleBubbles[cg.id],
+        );
+        const members = (friendsByCircle[cg.id] ?? []).map((f) => {
+          const mKey = `${cg.id}:${f.userId}`;
+          const mAv = memberWidgetAvatars[mKey] ?? {
+            animal: f.animal,
+            color: f.color ?? ANIMALS[f.animal].defaultColor,
+          };
+          return {
+            userId: f.userId,
+            displayName: f.displayName,
+            avatar: mAv,
+            floatingEnabled: Boolean(circleEnabled && !hiddenCircleBubbles[mKey]),
+          };
+        });
         return {
           id: cg.id,
           name: cg.name || 'Friend Circle',
           avatar: av,
-          floatingEnabled: Boolean(
-            profile?.floatingFriendsEnabled && !hiddenCircleBubbles[cg.id],
-          ),
+          floatingEnabled: circleEnabled,
           memberCount: (circleMembersByGroup[cg.id] ?? []).length,
+          members,
         };
       }),
     [
       circleGroups,
       circleAvatarsByGroup,
       circleMembersByGroup,
+      friendsByCircle,
+      memberWidgetAvatars,
       profile?.floatingFriendsEnabled,
       hiddenCircleBubbles,
     ],
@@ -1766,7 +1836,9 @@ export default function App() {
         );
         setSpeechBubble(groupId, person.userId, bubble);
         const targetBubbleId =
-          groupType === 'circle' ? `circle:${groupId}` : 'partner';
+          groupType === 'circle'
+            ? `circle:${groupId}:${person.userId}`
+            : 'partner';
         void FloatingAvatarBridge.showSpeechBubble(
           groupType,
           bubble.text,
@@ -1835,6 +1907,40 @@ export default function App() {
       name: cg.name || 'Friend Circle',
       userIds: (friendsByCircle[cg.id] ?? []).map((f) => f.userId),
     }));
+    const trackedTargets: Array<{
+      holderKey: string;
+      groupId: string;
+      userId: string;
+      name: string;
+      isPartner: boolean;
+    }> = [];
+    if (partnerGroupId && partnerUserId) {
+      trackedTargets.push({
+        holderKey: 'partner',
+        groupId: partnerGroupId,
+        userId: partnerUserId,
+        name: partnerPerson?.displayName ?? 'Partner',
+        isPartner: true,
+      });
+    }
+    circleGroups.forEach((cg) => {
+      (friendsByCircle[cg.id] ?? []).forEach((f) => {
+        trackedTargets.push({
+          holderKey: `circle:${cg.id}:${f.userId}`,
+          groupId: cg.id,
+          userId: f.userId,
+          name: f.displayName,
+          isPartner: false,
+        });
+      });
+    });
+    const shareGroupIds: string[] = [];
+    if (partnerGroupId && profile?.shareWithPartner !== false) {
+      shareGroupIds.push(partnerGroupId);
+    }
+    if (profile?.shareWithFriends !== false) {
+      circleGroups.forEach((cg) => shareGroupIds.push(cg.id));
+    }
     const activeCirclePayload =
       circlesPayload.find((c) => c.groupId === circleGroup?.id) ??
       circlesPayload[0] ??
@@ -1870,6 +1976,8 @@ export default function App() {
           circleGroupId: activeCirclePayload?.groupId ?? null,
           circleUserIds: activeCirclePayload?.userIds ?? [],
           circles: circlesPayload,
+          trackedTargets,
+          shareGroupIds,
         });
       } catch (err) {
         console.warn('[App] syncBuzzContext error:', err);
@@ -1901,6 +2009,8 @@ export default function App() {
     };
   }, [
     profile?.id,
+    profile?.shareWithPartner,
+    profile?.shareWithFriends,
     partnerGroup?.id,
     partnerPerson?.userId,
     partnerPerson?.displayName,
@@ -1942,14 +2052,17 @@ export default function App() {
     return () => clearTimeout(t);
   }, [activePartnerThoughtStatus]);
 
-  // Sync Android floating bubbles: 1 Partner widget + 1 distinct animal widget per Friend Circle
+  // Sync Android floating bubbles: 1 Partner widget + 1 distinct animal widget PER Circle Member (with full Partner parity!)
   useEffect(() => {
     if (!profile || !groupsLoaded) return;
 
-    // One-time cleanup of legacy un-scoped 'circle' widget from earlier versions
+    // One-time cleanup of legacy un-scoped 'circle' & per-circle 'circle:<gid>' widgets
     if (!legacyCircleClearedRef.current) {
       legacyCircleClearedRef.current = true;
       void FloatingAvatarBridge.hideBubble('circle', 'circle');
+      circleGroups.forEach((cg) => {
+        void FloatingAvatarBridge.hideBubble('circle', `circle:${cg.id}`);
+      });
     }
 
     const partnerVisible = Boolean(profile.floatingPartnerEnabled);
@@ -1968,75 +2081,69 @@ export default function App() {
       thoughtText: partnerThoughtText,
     });
 
-    // Hide widgets for any circle the user left or was removed from
+    // Build current per-member circle bubble IDs and hide any member/circle that left or was removed
     const currentCircleIds = circleGroups.map((cg) => cg.id);
-    const currentSet = new Set(currentCircleIds);
+    const currentMemberBubbleIds: string[] = [];
+    circleGroups.forEach((cg) => {
+      (friendsByCircle[cg.id] ?? []).forEach((f) => {
+        currentMemberBubbleIds.push(`circle:${cg.id}:${f.userId}`);
+      });
+    });
+
+    const currentCircleSet = new Set(currentCircleIds);
     prevCircleIdsRef.current.forEach((oldId) => {
-      if (!currentSet.has(oldId)) {
+      if (!currentCircleSet.has(oldId)) {
         void FloatingAvatarBridge.hideBubble('circle', `circle:${oldId}`);
       }
     });
     prevCircleIdsRef.current = currentCircleIds;
 
-    // Update each Friend Circle's own independent floating animal widget
-    const reactionPriority: Record<AvatarReaction, number> = {
-      sos: 8,
-      love: 7,
-      buzzed: 6,
-      angry: 6,
-      sad: 5,
-      shy: 5,
-      driving: 5,
-      running: 4,
-      walking: 3,
-      working: 3,
-      gaming: 2,
-      using_phone: 1,
-      tap_happy: 1,
-      charging: 1,
-      low_battery: 1,
-      sleepy: 0,
-      idle: 0,
-    };
+    const currentMemberSet = new Set(currentMemberBubbleIds);
+    prevMemberBubbleIdsRef.current.forEach((oldBubbleId) => {
+      if (!currentMemberSet.has(oldBubbleId)) {
+        void FloatingAvatarBridge.hideBubble('circle', oldBubbleId);
+      }
+    });
+    prevMemberBubbleIdsRef.current = currentMemberBubbleIds;
 
+    // Update EVERY Friend Circle member's own independent floating mascot with full Partner features!
     circleGroups.forEach((cg) => {
       const otherFriends = friendsByCircle[cg.id] ?? [];
-      const leadFriend = otherFriends[0] ?? null;
-      const topReactionFriend = otherFriends.reduce<DashboardPerson | null>(
-        (best, cur) => {
-          if (!best) return cur;
-          return reactionPriority[cur.reaction ?? 'idle'] >
-            reactionPriority[best.reaction ?? 'idle']
-            ? cur
-            : best;
-        },
-        null,
-      );
-      const activeSpeechFriend = otherFriends.find((f) => f.speechBubble?.text);
-      const avatar = circleAvatarsByGroup[cg.id] ?? {
-        animal: profile.friendAvatar.animal,
-        color: profile.friendAvatar.color,
-      };
-      const circleVisible = Boolean(
-        profile.floatingFriendsEnabled &&
-          !hiddenCircleBubbles[cg.id] &&
-          otherFriends.length > 0,
-      );
-      void FloatingAvatarBridge.updateBubble({
-        bubbleType: 'circle',
-        bubbleId: `circle:${cg.id}`,
-        visible: circleVisible,
-        animal: avatar.animal,
-        accentColor: avatar.color,
-        label: cg.name || 'Friends',
-        memberCount: otherFriends.length + 1,
-        batteryLevel: leadFriend?.location?.batteryLevel ?? null,
-        isCharging: leadFriend?.location?.isCharging ?? false,
-        moodEmoji: leadFriend?.status?.emoji ?? null,
-        reaction: topReactionFriend?.reaction ?? 'idle',
-        speechText: activeSpeechFriend?.speechBubble?.text ?? null,
-        // Strictly never show thought bubble on any Friend Circle widget
-        thoughtText: null,
+      otherFriends.forEach((friend) => {
+        const mKey = `${cg.id}:${friend.userId}`;
+        const bubbleId = `circle:${cg.id}:${friend.userId}`;
+        const av = memberWidgetAvatars[mKey] ?? {
+          animal: friend.animal,
+          color: friend.color ?? ANIMALS[friend.animal].defaultColor,
+        };
+        const memberVisible = Boolean(
+          profile.floatingFriendsEnabled &&
+            !hiddenCircleBubbles[cg.id] &&
+            !hiddenCircleBubbles[mKey],
+        );
+        const friendThoughtParts = friend.status
+          ? [friend.status.emoji?.trim(), friend.status.message?.trim()].filter(
+              Boolean,
+            )
+          : [];
+        const friendThoughtText =
+          friendThoughtParts.length > 0
+            ? friendThoughtParts.join(' ').slice(0, 80)
+            : null;
+        void FloatingAvatarBridge.updateBubble({
+          bubbleType: 'circle',
+          bubbleId,
+          visible: memberVisible,
+          animal: av.animal,
+          accentColor: av.color,
+          label: friend.displayName,
+          batteryLevel: friend.location?.batteryLevel ?? null,
+          isCharging: friend.location?.isCharging ?? false,
+          moodEmoji: friend.status?.emoji ?? null,
+          reaction: friend.reaction ?? 'idle',
+          speechText: friend.speechBubble?.text ?? null,
+          thoughtText: friendThoughtText,
+        });
       });
     });
   }, [
@@ -2046,7 +2153,7 @@ export default function App() {
     partnerThoughtText,
     circleGroups,
     friendsByCircle,
-    circleAvatarsByGroup,
+    memberWidgetAvatars,
     hiddenCircleBubbles,
   ]);
 
@@ -2077,6 +2184,17 @@ export default function App() {
       const av = circleAvatarsByGroup[cg.id];
       if (av) used.add(av.animal);
     });
+    // Also check every existing member's animal in this circle so every member gets a unique mascot!
+    try {
+      const existingMembers = await fetchGroupMembers(newGroupId);
+      existingMembers.forEach((m) => {
+        if (m.userId === profile.id) return;
+        const a = m.avatarAnimal ?? m.profile?.friendAvatar.animal;
+        if (a && ANIMALS[a]) used.add(a);
+      });
+    } catch {
+      // non-fatal
+    }
     const preferred =
       circleGroups.length === 0 ? profile.friendAvatar.animal : undefined;
     const animal = pickDistinctAnimal(used, preferred);
@@ -2197,13 +2315,15 @@ export default function App() {
     [partnerGroup, circleGroups, circleGroup, friendsByCircle, partnerPerson],
   );
 
-  // Listen for native floating bubble taps to send a quick short buzz to the exact circle or partner
+  // Listen for native floating bubble taps to send a quick short buzz to the exact friend or partner
   useEffect(() => {
     return addFloatingAvatarListener((ev) => {
       if (ev.event === 'tap') {
         const target: 'circle' | string[] =
           ev.bubbleType === 'circle'
-            ? 'circle'
+            ? ev.memberId
+              ? [ev.memberId]
+              : 'circle'
             : partnerPerson
               ? [partnerPerson.userId]
               : [];
@@ -2414,6 +2534,31 @@ export default function App() {
     [profile, circleGroups],
   );
 
+  const handleToggleCircleMemberFloating = useCallback(
+    (groupId: string, userId: string, enabled: boolean) => {
+      const mKey = `${groupId}:${userId}`;
+      setHiddenCircleBubbles((prev) => {
+        const next = { ...prev, [mKey]: !enabled };
+        void writeJSON(HIDDEN_CIRCLES_STORAGE_KEY, next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleToggleVibrateInSilentMode = useCallback((enabled: boolean) => {
+    setVibrateInSilentMode(enabled);
+    void FloatingAvatarBridge.setVibrateInSilentMode(enabled);
+  }, []);
+
+  const handleTestBuzzVibration = useCallback(() => {
+    if (Platform.OS === 'android' && FloatingAvatarBridge.isNativeOverlayAvailable()) {
+      void FloatingAvatarBridge.testBuzzVibration();
+    } else {
+      void playBuzzFeedback('heartbeat');
+    }
+  }, []);
+
   const handleChangeCircleAvatar = useCallback(
     async (groupId: string, avatar: AvatarConfig) => {
       if (!profile) return;
@@ -2558,6 +2703,7 @@ export default function App() {
       batteryOptimizationIgnored: batteryOptIgnored,
       pushTokenRegistered: isPushTokenRegistered,
       usageStatsGranted,
+      vibrateInSilentMode,
       isCircleCreator,
       onRemoveCircleMember: handleRemoveCircleMember,
       onSendBuzz: handleSendBuzz,
@@ -2586,6 +2732,9 @@ export default function App() {
       },
       onProfilePatch: handleProfilePatch,
       onToggleCircleFloating: handleToggleCircleFloating,
+      onToggleCircleMemberFloating: handleToggleCircleMemberFloating,
+      onToggleVibrateInSilentMode: handleToggleVibrateInSilentMode,
+      onTestBuzzVibration: handleTestBuzzVibration,
       onChangeCircleAvatar: handleChangeCircleAvatar,
       onRequestOverlayPermission: () => {
         void FloatingAvatarBridge.requestOverlayPermission().then(
@@ -2638,9 +2787,13 @@ export default function App() {
     permissions.overlayGranted,
     batteryOptIgnored,
     usageStatsGranted,
+    vibrateInSilentMode,
     isCircleCreator,
     handleRemoveCircleMember,
     handleToggleCircleFloating,
+    handleToggleCircleMemberFloating,
+    handleToggleVibrateInSilentMode,
+    handleTestBuzzVibration,
     handleChangeCircleAvatar,
     handleLeaveCircleById,
     handleUnpairPartner,

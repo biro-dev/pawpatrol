@@ -44,8 +44,8 @@ export interface BuzzPatternSpec {
 }
 
 export const BUZZ_PATTERNS: Record<BuzzPattern, BuzzPatternSpec> = {
-  short: { vibrationMs: [0, 180, 70, 220], label: 'Quick buzz', emoji: '🐾', cooldownMs: 4_000 },
-  double: { vibrationMs: [0, 160, 90, 200], label: 'Double tap', emoji: '👋', cooldownMs: 4_000 },
+  short: { vibrationMs: [0, 220, 80, 260], label: 'Quick buzz', emoji: '🐾', cooldownMs: 4_000 },
+  double: { vibrationMs: [0, 180, 90, 220], label: 'Double tap', emoji: '👋', cooldownMs: 4_000 },
   heartbeat: { vibrationMs: [0, 140, 90, 160, 420, 140, 90, 160], label: 'Heartbeat', emoji: '💗', cooldownMs: 4_000 },
   sos: {
     vibrationMs: [0, 200, 100, 200, 100, 200, 300, 600, 100, 600, 100, 600, 300, 200, 100, 200, 100, 200],
@@ -56,8 +56,8 @@ export const BUZZ_PATTERNS: Record<BuzzPattern, BuzzPatternSpec> = {
 };
 
 export const NOTIFICATION_CHANNELS = {
-  buzzNormal: 'buzz-normal',
-  buzzSos: 'buzz-sos',
+  buzzNormal: 'buzz-normal-v2',
+  buzzSos: 'buzz-sos-v2',
   placesAlerts: 'places-alerts',
 } as const;
 
@@ -160,20 +160,18 @@ export async function setupAndroidChannels(): Promise<void> {
   await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.buzzNormal, {
     name: 'Buzzes',
     importance: Notifications.AndroidImportance.HIGH,
-    vibrationPattern: BUZZ_PATTERNS.double.vibrationMs,
     lightColor: '#FF9EBB',
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-    enableVibrate: true,
+    enableVibrate: false,
     showBadge: false,
   });
   await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.buzzSos, {
     name: 'SOS alerts',
     importance: Notifications.AndroidImportance.MAX,
-    vibrationPattern: BUZZ_PATTERNS.sos.vibrationMs,
     lightColor: '#FF4D4D',
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     bypassDnd: true,
-    enableVibrate: true,
+    enableVibrate: false,
     showBadge: true,
   });
   await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.placesAlerts, {

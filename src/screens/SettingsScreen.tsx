@@ -30,12 +30,20 @@ import {
 } from '../theme/cozyTheme';
 import { AnimalAvatar } from '../components/AnimalAvatar';
 
+export interface CircleMemberSettingsItem {
+  userId: string;
+  displayName: string;
+  avatar: AvatarConfig;
+  floatingEnabled: boolean;
+}
+
 export interface CircleSettingsItem {
   id: string;
   name: string;
   avatar: AvatarConfig;
   floatingEnabled: boolean;
   memberCount: number;
+  members?: CircleMemberSettingsItem[];
 }
 
 export interface SettingsScreenProps {
@@ -49,9 +57,17 @@ export interface SettingsScreenProps {
   batteryOptimizationIgnored?: boolean;
   pushTokenRegistered?: boolean;
   usageStatsGranted?: boolean;
+  vibrateInSilentMode?: boolean;
   onToggleFloatingPartner: (enabled: boolean) => void;
   onToggleFloatingFriends: (enabled: boolean) => void;
   onToggleCircleFloating?: (groupId: string, enabled: boolean) => void;
+  onToggleCircleMemberFloating?: (
+    groupId: string,
+    userId: string,
+    enabled: boolean,
+  ) => void;
+  onToggleVibrateInSilentMode?: (enabled: boolean) => void;
+  onTestBuzzVibration?: () => void;
   onToggleShareWithPartner: (shareEnabled: boolean) => void;
   onToggleShareWithFriends: (shareEnabled: boolean) => void;
   onChangePartnerAvatar: (avatar: AvatarConfig) => void | Promise<void>;
@@ -87,9 +103,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   batteryOptimizationIgnored = false,
   pushTokenRegistered = false,
   usageStatsGranted = false,
+  vibrateInSilentMode = true,
   onToggleFloatingPartner,
   onToggleFloatingFriends,
   onToggleCircleFloating,
+  onToggleCircleMemberFloating,
+  onToggleVibrateInSilentMode,
+  onTestBuzzVibration,
   onToggleShareWithPartner,
   onToggleShareWithFriends,
   onChangePartnerAvatar,
@@ -327,8 +347,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     </Text>
                     <Text style={styles.toggleSub}>
                       {circle.memberCount <= 1
-                        ? `${getAnimalMeta(circle.avatar.animal).name} • Appears once a friend joins`
-                        : `${getAnimalMeta(circle.avatar.animal).name} • Hold opens this circle`}
+                        ? `${getAnimalMeta(circle.avatar.animal).name} • Mascots appear as friends join`
+                        : `${circle.memberCount - 1} member mascot${circle.memberCount - 1 === 1 ? '' : 's'} • Tap to buzz each friend`}
                     </Text>
                   </View>
                   <Switch
@@ -343,6 +363,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     thumbColor="#FFFFFF"
                   />
                 </View>
+                {circle.floatingEnabled &&
+                  onToggleCircleMemberFloating &&
+                  (circle.members ?? []).map((member) => (
+                    <View
+                      key={`float-member-${circle.id}-${member.userId}`}
+                      style={styles.memberToggleRow}
+                    >
+                      <AnimalAvatar
+                        animal={member.avatar.animal}
+                        color={member.avatar.color}
+                        groupType="circle"
+                        size={34}
+                        interactive={false}
+                      />
+                      <View style={styles.toggleTextCol}>
+                        <Text style={styles.memberToggleName} numberOfLines={1}>
+                          {member.displayName}
+                        </Text>
+                        <Text style={styles.toggleSub}>
+                          {getAnimalMeta(member.avatar.animal).name} • Live mood &amp; activity
+                        </Text>
+                      </View>
+                      <Switch
+                        value={member.floatingEnabled}
+                        onValueChange={(enabled) =>
+                          onToggleCircleMemberFloating(
+                            circle.id,
+                            member.userId,
+                            enabled,
+                          )
+                        }
+                        trackColor={{
+                          false: cozyColors.borderStrong,
+                          true: cozyColors.friends,
+                        }}
+                        thumbColor="#FFFFFF"
+                      />
+                    </View>
+                  ))}
               </React.Fragment>
             ))
           ) : (
@@ -474,6 +533,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </Text>
             </View>
           </View>
+
+          {onToggleVibrateInSilentMode && (
+            <>
+              <View style={styles.divider} />
+              <View style={styles.toggleRow}>
+                <View style={styles.toggleTextCol}>
+                  <Text style={styles.toggleTitle}>
+                    Vibrate Even in Silent Mode
+                  </Text>
+                  <Text style={styles.toggleSub}>
+                    Ensures Partner &amp; Circle buzzes still vibrate on Android 13+
+                  </Text>
+                </View>
+                <Switch
+                  value={vibrateInSilentMode}
+                  onValueChange={onToggleVibrateInSilentMode}
+                  trackColor={{
+                    false: cozyColors.borderStrong,
+                    true: cozyColors.partner,
+                  }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+            </>
+          )}
+
+          {onTestBuzzVibration && (
+            <>
+              <View style={styles.divider} />
+              <Pressable
+                onPress={onTestBuzzVibration}
+                accessibilityRole="button"
+                accessibilityLabel="Test buzz vibration"
+                style={styles.toggleRow}
+              >
+                <View style={styles.toggleTextCol}>
+                  <Text style={styles.toggleTitle}>Test Buzz Vibration 📳</Text>
+                  <Text style={styles.toggleSub}>
+                    Tap to feel a sample heartbeat vibration right now
+                  </Text>
+                </View>
+                <View style={[styles.statusPill, styles.statusPillAction]}>
+                  <Text style={[styles.statusPillText, styles.statusPillTextAction]}>
+                    Test
+                  </Text>
+                </View>
+              </Pressable>
+            </>
+          )}
           <View style={styles.divider} />
 
           <Pressable
@@ -946,6 +1054,18 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: cozyColors.canvas,
+  },
+  memberToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingLeft: 18,
+    paddingVertical: 6,
+  },
+  memberToggleName: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: cozyColors.text,
   },
   scrollContent: {
     padding: cozySpacing.md,
