@@ -63,6 +63,7 @@ export interface SettingsScreenProps {
   onChangeDistanceUnit: (unit: DistanceUnit) => void;
   onRequestOverlayPermission?: () => void;
   onRequestBatteryOptimization?: () => void;
+  onOpenAutoStartSettings?: () => void;
   onRequestUsageStatsPermission?: () => void;
   onOpenPairing?: (tab: 'partner' | 'friends') => void;
   onUnpairPartner: () => void | Promise<void>;
@@ -97,6 +98,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onChangeDistanceUnit,
   onRequestOverlayPermission,
   onRequestBatteryOptimization,
+  onOpenAutoStartSettings,
   onRequestUsageStatsPermission,
   onOpenPairing,
   onUnpairPartner,
@@ -390,7 +392,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 Keep Pet Alive When App Closed
               </Text>
               <Text style={styles.toggleSub}>
-                Allow unrestricted battery so floating pets stay active
+                {batteryOptimizationIgnored
+                  ? 'Unrestricted battery active — survives clearing Recent Apps'
+                  : 'Required so clearing Recent Apps won’t close your mascot'}
               </Text>
             </View>
             <View
@@ -414,36 +418,59 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </View>
           </Pressable>
 
+          {onOpenAutoStartSettings && (
+            <>
+              <View style={styles.divider} />
+              <Pressable
+                onPress={onOpenAutoStartSettings}
+                accessibilityRole="button"
+                accessibilityLabel="Open phone AutoStart and background settings"
+                style={styles.toggleRow}
+              >
+                <View style={styles.toggleTextCol}>
+                  <Text style={styles.toggleTitle}>
+                    Phone AutoStart &amp; Background Run
+                  </Text>
+                  <Text style={styles.toggleSub}>
+                    On Xiaomi, OPPO, Realme, Vivo, Tecno or Samsung: allow
+                    AutoStart &amp; lock PawPing in Recent Apps
+                  </Text>
+                </View>
+                <View style={[styles.statusPill, styles.statusPillAction]}>
+                  <Text style={[styles.statusPillText, styles.statusPillTextAction]}>
+                    Open →
+                  </Text>
+                </View>
+              </Pressable>
+            </>
+          )}
+
           <View style={styles.divider} />
 
           <View style={styles.toggleRow}>
             <View style={styles.toggleTextCol}>
               <Text style={styles.toggleTitle}>
-                Background Push Vibrations
+                Background Buzz &amp; Notifications
               </Text>
               <Text style={styles.toggleSub}>
                 {pushTokenRegistered
-                  ? 'Buzzes vibrate your phone even when closed'
-                  : 'Foreground only (FCM not configured)'}
+                  ? 'Instant FCM push + native background poller active'
+                  : 'Native background poller + screen-off wake active'}
               </Text>
             </View>
             <View
               style={[
                 styles.statusPill,
-                pushTokenRegistered
-                  ? styles.statusPillActive
-                  : styles.statusPillAction,
+                styles.statusPillActive,
               ]}
             >
               <Text
                 style={[
                   styles.statusPillText,
-                  pushTokenRegistered
-                    ? styles.statusPillTextActive
-                    : styles.statusPillTextAction,
+                  styles.statusPillTextActive,
                 ]}
               >
-                {pushTokenRegistered ? 'Active' : 'Foreground only'}
+                {pushTokenRegistered ? 'FCM + Native' : 'Native Active'}
               </Text>
             </View>
           </View>

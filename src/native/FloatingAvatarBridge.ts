@@ -25,7 +25,13 @@ export interface NativeBuzzContext {
   partnerName?: string | null;
   circleGroupId: string | null;
   circleUserIds: string[];
-  circles?: Array<{ groupId: string; userIds: string[] }>;
+  circles?: Array<{ groupId: string; name?: string; userIds: string[] }>;
+}
+
+export interface DeviceBackgroundInfo {
+  manufacturer: string;
+  ignoringBatteryOptimizations: boolean;
+  hasOemAutoStartIntent: boolean;
 }
 
 export interface NativeRefreshedTokens {
@@ -39,6 +45,9 @@ interface NativeFloatingAvatarModule extends NativeModule {
   requestOverlayPermission(): Promise<void>;
   isIgnoringBatteryOptimizations?(): Promise<boolean>;
   requestIgnoreBatteryOptimizations(): Promise<void>;
+  getDeviceBackgroundInfo?(): Promise<DeviceBackgroundInfo>;
+  openOemAutoStartSettings?(): Promise<boolean>;
+  restoreBubblesIfEnabled?(): Promise<boolean>;
   updateBubble(stateJson: string): Promise<void>;
   showSpeechBubble(
     bubbleType: string,
@@ -181,6 +190,51 @@ export async function requestIgnoreBatteryOptimizations(): Promise<void> {
     return;
   }
   await nativeModule.requestIgnoreBatteryOptimizations();
+}
+
+export async function getDeviceBackgroundInfo(): Promise<DeviceBackgroundInfo> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.getDeviceBackgroundInfo !== 'function') {
+    return {
+      manufacturer: 'Android',
+      ignoringBatteryOptimizations: false,
+      hasOemAutoStartIntent: false,
+    };
+  }
+  try {
+    return await nativeModule.getDeviceBackgroundInfo();
+  } catch {
+    return {
+      manufacturer: 'Android',
+      ignoringBatteryOptimizations: false,
+      hasOemAutoStartIntent: false,
+    };
+  }
+}
+
+export async function openOemAutoStartSettings(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.openOemAutoStartSettings !== 'function') {
+    logUnavailable('openOemAutoStartSettings');
+    return false;
+  }
+  try {
+    return Boolean(await nativeModule.openOemAutoStartSettings());
+  } catch {
+    return false;
+  }
+}
+
+export async function restoreBubblesIfEnabled(): Promise<boolean> {
+  const nativeModule = getNativeModule();
+  if (!nativeModule || typeof nativeModule.restoreBubblesIfEnabled !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(await nativeModule.restoreBubblesIfEnabled());
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -503,6 +557,9 @@ export const FloatingAvatarBridge = {
   requestOverlayPermission,
   isIgnoringBatteryOptimizations,
   requestIgnoreBatteryOptimizations,
+  getDeviceBackgroundInfo,
+  openOemAutoStartSettings,
+  restoreBubblesIfEnabled,
   updateBubble,
   hideBubble,
   showSpeechBubble,

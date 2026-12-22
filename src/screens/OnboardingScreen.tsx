@@ -30,6 +30,7 @@ export interface OnboardingPermissionsState {
   locationGranted: boolean;
   notificationsGranted: boolean;
   overlayGranted: boolean;
+  batteryGranted?: boolean;
 }
 
 export interface OnboardingResult {
@@ -46,6 +47,7 @@ export interface OnboardingScreenProps {
   onRequestLocationPermission?: () => void | Promise<void>;
   onRequestNotificationPermission?: () => void | Promise<void>;
   onRequestOverlayPermission?: () => void | Promise<void>;
+  onRequestBatteryPermission?: () => void | Promise<void>;
   onComplete: (result: OnboardingResult) => void | Promise<void>;
 }
 
@@ -69,6 +71,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   onRequestLocationPermission,
   onRequestNotificationPermission,
   onRequestOverlayPermission,
+  onRequestBatteryPermission,
   onComplete,
 }) => {
   const [step, setStep] = useState<Step>(0);
@@ -503,6 +506,47 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   </Text>
                 </Pressable>
               </View>
+
+              {/* Unrestricted Battery permission (keeps pet alive after clearing Recent Apps) */}
+              {onRequestBatteryPermission && (
+                <View style={styles.permCard}>
+                  <View
+                    style={[
+                      styles.permIconBubble,
+                      { backgroundColor: '#FFF3D6' },
+                    ]}
+                  >
+                    <Text style={styles.permIcon}>🔋</Text>
+                  </View>
+                  <View style={styles.permBody}>
+                    <Text style={styles.permTitle}>Keep Pet Alive in Background</Text>
+                    <Text style={styles.permDesc}>
+                      Prevents Android from closing your floating mascot or
+                      stopping buzz vibrations when you clear Recent Apps.
+                    </Text>
+                  </View>
+                  <Pressable
+                    disabled={Boolean(permissions.batteryGranted)}
+                    onPress={onRequestBatteryPermission}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="Allow unrestricted battery"
+                    style={[
+                      styles.permBtn,
+                      permissions.batteryGranted && styles.permBtnGranted,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.permBtnText,
+                        permissions.batteryGranted && styles.permBtnTextGranted,
+                      ]}
+                    >
+                      {permissions.batteryGranted ? '✓ Done' : 'Allow'}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
 
               {!!submitError && (
                 <View style={styles.warningPill}>

@@ -253,6 +253,7 @@ interface MainTabsContextValue {
   ) => Promise<void>;
   onRequestOverlayPermission: () => void;
   onRequestBatteryOptimization: () => void;
+  onOpenAutoStartSettings: () => void;
   onRequestUsageStatsPermission: () => void;
   onUnpairPartner: () => Promise<void>;
   onLeaveCircle: () => Promise<void>;
@@ -437,6 +438,7 @@ const SettingsTabRoute: React.FC = () => {
       }
       onRequestOverlayPermission={ctx.onRequestOverlayPermission}
       onRequestBatteryOptimization={ctx.onRequestBatteryOptimization}
+      onOpenAutoStartSettings={ctx.onOpenAutoStartSettings}
       onRequestUsageStatsPermission={ctx.onRequestUsageStatsPermission}
       onOpenPairing={ctx.onOpenPairing}
       onUnpairPartner={ctx.onUnpairPartner}
@@ -1810,7 +1812,7 @@ export default function App() {
       circleGroups
         .map(
           (cg) =>
-            `${cg.id}:${(friendsByCircle[cg.id] ?? []).map((f) => f.userId).join(',')}`,
+            `${cg.id}:${cg.name ?? ''}:${(friendsByCircle[cg.id] ?? []).map((f) => f.userId).join(',')}`,
         )
         .join('|'),
     [circleGroups, friendsByCircle],
@@ -1830,6 +1832,7 @@ export default function App() {
     const partnerUserId = partnerPerson?.userId ?? null;
     const circlesPayload = circleGroups.map((cg) => ({
       groupId: cg.id,
+      name: cg.name || 'Friend Circle',
       userIds: (friendsByCircle[cg.id] ?? []).map((f) => f.userId),
     }));
     const activeCirclePayload =
@@ -2594,6 +2597,9 @@ export default function App() {
           refreshPermissions,
         );
       },
+      onOpenAutoStartSettings: () => {
+        void FloatingAvatarBridge.openOemAutoStartSettings();
+      },
       onRequestUsageStatsPermission: () => {
         void FloatingAvatarBridge.requestUsageStatsPermission().then(
           refreshPermissions,
@@ -2711,7 +2717,10 @@ export default function App() {
                 animal: 'shiba',
                 color: ANIMALS.shiba.defaultColor,
               }}
-              permissions={permissions}
+              permissions={{
+                ...permissions,
+                batteryGranted: batteryOptIgnored,
+              }}
               onRequestLocationPermission={async () => {
                 await Location.requestForegroundPermissionsAsync();
                 await refreshPermissions();
@@ -2722,6 +2731,10 @@ export default function App() {
               }}
               onRequestOverlayPermission={async () => {
                 await FloatingAvatarBridge.requestOverlayPermission();
+                await refreshPermissions();
+              }}
+              onRequestBatteryPermission={async () => {
+                await FloatingAvatarBridge.requestIgnoreBatteryOptimizations();
                 await refreshPermissions();
               }}
               onComplete={handleCompleteOnboarding}

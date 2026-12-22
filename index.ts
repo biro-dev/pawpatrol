@@ -14,6 +14,7 @@ setBackgroundBuzzHandler(async (payload) => {
   if (payload.buzzId && !(await FloatingAvatarBridge.claimBuzzIfUnseen(payload.buzzId))) {
     return;
   }
+  await FloatingAvatarBridge.restoreBubblesIfEnabled();
   const bubbleId =
     payload.groupType === 'circle' && payload.groupId
       ? `circle:${payload.groupId}`

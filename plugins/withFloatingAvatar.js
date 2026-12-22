@@ -15,6 +15,8 @@ const PLUGIN_VERSION = '1.0.0';
 
 const OVERLAY_SERVICE_NAME = 'com.pawping.overlay.FloatingAvatarService';
 const BOOT_RECEIVER_NAME = 'com.pawping.overlay.BootReceiver';
+const RESTART_RECEIVER_NAME = 'com.pawping.overlay.OverlayRestartReceiver';
+const WATCHDOG_JOB_SERVICE_NAME = 'com.pawping.overlay.OverlayWatchdogJobService';
 const OVERLAY_PACKAGE_IMPORT = 'com.pawping.overlay.FloatingAvatarPackage';
 const SPECIAL_USE_PROPERTY = 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE';
 const SPECIAL_USE_EXPLANATION =
@@ -38,6 +40,8 @@ const KOTLIN_SOURCE_FILES = [
   'FloatingAvatarService.kt',
   'FloatingAvatarModule.kt',
   'FloatingAvatarPackage.kt',
+  'OverlayRestartReceiver.kt',
+  'OverlayWatchdogJobService.kt',
 ];
 
 function ensureManifestPermissions(androidManifest) {
@@ -127,8 +131,99 @@ function ensureFloatingAvatarService(androidManifest) {
 
 const BOOT_RECEIVER_ACTIONS = [
   'android.intent.action.BOOT_COMPLETED',
+  'android.intent.action.LOCKED_BOOT_COMPLETED',
   'android.intent.action.MY_PACKAGE_REPLACED',
+  'android.intent.action.QUICKBOOT_POWERON',
+  'com.htc.intent.action.QUICKBOOT_POWERON',
 ];
+
+const RESTART_RECEIVER_ACTIONS = [
+  'com.pawping.overlay.action.RESTART_OVERLAY',
+  'com.pawping.overlay.action.POLL_WAKE',
+];
+
+function ensureOverlayWatchdogJobService(androidManifest) {
+  const mainApplication =
+    AndroidConfig.Manifest.getMainApplicationOrThrow(androidManifest);
+
+  if (!Array.isArray(mainApplication.service)) {
+    mainApplication.service = [];
+  }
+
+  const services = mainApplication.service;
+  let jobEntry = services.find(
+    (item) =>
+      item &&
+      item.$ &&
+      (item.$['android:name'] === WATCHDOG_JOB_SERVICE_NAME ||
+        item.$['android:name'] === '.overlay.OverlayWatchdogJobService'),
+  );
+
+  if (!jobEntry) {
+    jobEntry = { $: { 'android:name': WATCHDOG_JOB_SERVICE_NAME } };
+    services.push(jobEntry);
+  }
+
+  jobEntry.$ = {
+    ...jobEntry.$,
+    'android:name': WATCHDOG_JOB_SERVICE_NAME,
+    'android:enabled': 'true',
+    'android:exported': 'false',
+    'android:permission': 'android.permission.BIND_JOB_SERVICE',
+  };
+}
+
+function ensureOverlayRestartReceiver(androidManifest) {
+  const mainApplication =
+    AndroidConfig.Manifest.getMainApplicationOrThrow(androidManifest);
+
+  if (!Array.isArray(mainApplication.receiver)) {
+    mainApplication.receiver = [];
+  }
+
+  const receivers = mainApplication.receiver;
+  let receiverEntry = receivers.find(
+    (item) =>
+      item &&
+      item.$ &&
+      (item.$['android:name'] === RESTART_RECEIVER_NAME ||
+        item.$['android:name'] === '.overlay.OverlayRestartReceiver'),
+  );
+
+  if (!receiverEntry) {
+    receiverEntry = { $: { 'android:name': RESTART_RECEIVER_NAME } };
+    receivers.push(receiverEntry);
+  }
+
+  receiverEntry.$ = {
+    ...receiverEntry.$,
+    'android:name': RESTART_RECEIVER_NAME,
+    'android:enabled': 'true',
+    'android:exported': 'false',
+  };
+
+  if (!Array.isArray(receiverEntry['intent-filter'])) {
+    receiverEntry['intent-filter'] = [];
+  }
+
+  let intentFilter = receiverEntry['intent-filter'][0];
+  if (!intentFilter) {
+    intentFilter = { action: [] };
+    receiverEntry['intent-filter'].push(intentFilter);
+  }
+  if (!Array.isArray(intentFilter.action)) {
+    intentFilter.action = [];
+  }
+
+  for (const actionName of RESTART_RECEIVER_ACTIONS) {
+    const hasAction = intentFilter.action.some(
+      (a) => a && a.$ && a.$['android:name'] === actionName,
+    );
+    if (!hasAction) {
+      intentFilter.action.push({ $: { 'android:name': actionName } });
+    }
+  }
+}
 
 function ensureBootReceiver(androidManifest) {
   const mainApplication =
@@ -283,12 +378,19 @@ function ensureLauncherQueries(androidManifest) {
   }
 }
 
+function applyFloatingAvatarManifest(androidManifest) {
+  ensureManifestPermissions(androidManifest);
+  ensureLauncherQueries(androidManifest);
+  ensureFloatingAvatarService(androidManifest);
+  ensureOverlayWatchdogJobService(androidManifest);
+  ensureBootReceiver(androidManifest);
+  ensureOverlayRestartReceiver(androidManifest);
+  return androidManifest;
+}
+
 const withFloatingAvatarManifest = (config) =>
   withAndroidManifest(config, (modConfig) => {
-    ensureManifestPermissions(modConfig.modResults);
-    ensureLauncherQueries(modConfig.modResults);
-    ensureFloatingAvatarService(modConfig.modResults);
-    ensureBootReceiver(modConfig.modResults);
+    applyFloatingAvatarManifest(modConfig.modResults);
     return modConfig;
   });
 
@@ -462,3 +564,4 @@ module.exports = createRunOncePlugin(
   PLUGIN_VERSION,
 );
 module.exports.injectFloatingAvatarPackage = injectFloatingAvatarPackage;
+module.exports.applyFloatingAvatarManifest = applyFloatingAvatarManifest;

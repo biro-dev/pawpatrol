@@ -1,7 +1,9 @@
 package com.pawping.overlay
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -130,6 +132,78 @@ class FloatingAvatarModule(
         } catch (e: Exception) {
             Log.w(TAG, "Unable to request battery optimization exemption", e)
             promise.reject("E_BATTERY_OPT", "Unable to open battery optimization prompt", e)
+        }
+    }
+
+    @ReactMethod
+    fun getDeviceBackgroundInfo(promise: Promise) {
+        try {
+            val context = reactApplicationContext
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val ignoring = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                (pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+            val oemIntent = findOemAutoStartIntent(context)
+            val map = Arguments.createMap().apply {
+                putString("manufacturer", Build.MANUFACTURER ?: "Android")
+                putBoolean("ignoringBatteryOptimizations", ignoring)
+                putBoolean("hasOemAutoStartIntent", oemIntent != null)
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed reading device background info", e)
+            val fallback = Arguments.createMap().apply {
+                putString("manufacturer", Build.MANUFACTURER ?: "Android")
+                putBoolean("ignoringBatteryOptimizations", false)
+                putBoolean("hasOemAutoStartIntent", false)
+            }
+            promise.resolve(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun openOemAutoStartSettings(promise: Promise) {
+        try {
+            val context = reactApplicationContext
+            val oemIntent = findOemAutoStartIntent(context)
+            if (oemIntent != null && launchSettingsIntent(oemIntent)) {
+                promise.resolve(true)
+                return
+            }
+            val pkgUri = Uri.parse("package:${context.packageName}")
+            val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+            launchSettingsIntent(appDetails)
+            promise.resolve(false)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to open OEM AutoStart settings", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun restoreBubblesIfEnabled(promise: Promise) {
+        val context = reactApplicationContext
+        UiThreadUtil.runOnUiThread {
+            try {
+                if (FloatingAvatarService.isRunning) {
+                    promise.resolve(true)
+                    return@runOnUiThread
+                }
+                if (!FloatingAvatarService.hasVisiblePersistedBubble(context)) {
+                    promise.resolve(false)
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                    promise.resolve(false)
+                    return@runOnUiThread
+                }
+                val intent = Intent(context, FloatingAvatarService::class.java)
+                    .setAction(FloatingAvatarService.ACTION_RESTORE)
+                ContextCompat.startForegroundService(context, intent)
+                promise.resolve(true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed restoring floating bubbles", e)
+                promise.resolve(false)
+            }
         }
     }
 
@@ -302,7 +376,7 @@ class FloatingAvatarModule(
             if (buzzId.isNullOrBlank()) {
                 promise.resolve(true)
             } else {
-                promise.resolve(FloatingAvatarService.claimBuzzIfUnseen(buzzId))
+                promise.resolve(FloatingAvatarService.claimBuzzIfUnseen(buzzId, reactApplicationContext))
             }
         } catch (e: Exception) {
             promise.resolve(true)
@@ -312,7 +386,7 @@ class FloatingAvatarModule(
     @ReactMethod
     fun markBuzzSeen(buzzId: String?) {
         if (!buzzId.isNullOrBlank()) {
-            FloatingAvatarService.markBuzzSeen(buzzId)
+            FloatingAvatarService.markBuzzSeen(buzzId, reactApplicationContext)
         }
     }
 
@@ -356,6 +430,48 @@ class FloatingAvatarModule(
     @ReactMethod
     fun removeListeners(count: Int) {
         // Required for React Native NativeEventEmitter compatibility.
+    }
+
+    private fun findOemAutoStartIntent(context: Context): Intent? {
+        val candidates = listOf(
+            // Xiaomi / Redmi / POCO (MIUI & HyperOS)
+            ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            // OPPO / Realme / OnePlus (ColorOS & OxygenOS)
+            ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+            ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"),
+            ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
+            // Vivo / iQOO (FuntouchOS & OriginOS)
+            ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
+            ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            // Samsung One UI Device Care / Battery
+            ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+            ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+            // Tecno / Infinix / Itel (Transsion HiOS & XOS)
+            ComponentName("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+            ComponentName("com.transsion.phonemanager", "com.itel.autobootmanager.activity.AutoBootMgrActivity"),
+            // Huawei / Honor (EMUI & MagicOS)
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+            // Asus / Lenovo
+            ComponentName("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity"),
+            ComponentName("com.lenovo.security", "com.lenovo.security.purebackground.PureBackgroundActivity"),
+        )
+        val pm = context.packageManager
+        for (cn in candidates) {
+            val intent = Intent().setComponent(cn)
+            val resolved = try {
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            } catch (_: Exception) {
+                null
+            }
+            if (resolved != null && resolved.activityInfo?.exported != false) {
+                return intent
+            }
+        }
+        return null
     }
 
     private fun launchSettingsIntent(intent: Intent): Boolean {
