@@ -35,3 +35,18 @@ Private Android location-sharing and buzz app with a cozy pastel animal theme, d
 When running without Supabase env vars, you can test pairing right away with:
 - `DEMOPT` — joins a simulated Partner pair
 - `DEMOCR` — joins a simulated Friend Circle
+
+## Architecture
+
+```mermaid
+flowchart LR
+    App["React Native / Expo Android App"] -->|Map Tiles| MapLibre["MapLibre + OpenFreeMap"]
+    App -->|Native Bridge| Overlay["Custom Kotlin Floating Avatar Service (SYSTEM_ALERT_WINDOW)"]
+    App -->|Auth, Realtime & RLS| Supabase[("Supabase (Postgres + Edge Functions)")]
+    Supabase -->|Push Notifications| Push["Expo Push / FCM"]
+    Push -->|Background Updates| App
+```
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
